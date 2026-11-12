@@ -216,3 +216,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+.env*
+!.env.example
+.data/
+*.pem
+*.key
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+node_modules/
+coverage*
