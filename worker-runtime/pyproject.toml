@@ -1,0 +1,29 @@
+[project]
+name = "lethe-worker"
+version = "0.1.0"
+description = "Lethe compute-plane worker runtime"
+requires-python = ">=3.11"
+# Versions are pinned by `uv lock` (hashed uv.lock). Run it online and review the resolved versions.
+dependencies = ["pydantic", "numpy", "scikit-learn", "safetensors", "httpx"]
+
+[dependency-groups]
+dev = ["pytest", "ruff", "pyright"]
+
+[tool.ruff]
+line-length = 120
+[tool.ruff.lint]
+select = ["E", "F", "I", "S", "B", "UP"]
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+include = ["lethe_worker", "tests"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

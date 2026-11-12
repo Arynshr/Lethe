@@ -1,0 +1,60 @@
+"""Wire models: strict, extra=forbid, finite numbers only (SEC-WRK-05; contracts/worker)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _Wire(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class Slot(_Wire):
+    slot_id: UUID
+    kind: Literal["model"]
+    key: str
+
+
+class DatasetRef(_Wire):
+    key: str
+    checksum: Sha256
+    size_bytes: Annotated[int, Field(ge=0, le=1 << 30)]
+
+
+class TrainParams(_Wire):
+    seed: int
+    max_iter: Annotated[int, Field(ge=1, le=1000)]
+
+
+class TrainSpec(_Wire):
+    kind: Literal["train"]
+    model_id: UUID
+    dataset_version_id: UUID
+    dataset: DatasetRef
+    slots: Annotated[list[Slot], Field(min_length=1, max_length=16)]
+    checkpoint_prefix: str
+    params: TrainParams
+
+
+class Checkpoint(_Wire):
+    uri: str
+    checksum: Sha256
+
+
+class Claim(_Wire):
+    """Claim response. job_spec stays raw so unknown job types fail as `unsupported`, not as a crash."""
+
+    job_id: UUID
+    attempt: Annotated[int, Field(ge=1)]
+    type: Literal["train", "unlearn", "evaluate", "drift_check"]
+    job_spec: dict[str, Any]
+    job_spec_schema_version: Annotated[str, Field(max_length=32)]
+    required_hardware: Literal["cpu", "gpu"]
+    max_runtime_ms: Annotated[int, Field(ge=1)]
+    checkpoint: Checkpoint | None = None
