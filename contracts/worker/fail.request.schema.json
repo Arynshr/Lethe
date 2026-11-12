@@ -1,0 +1,4 @@
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["attempt", "code", "message"],
+  "properties": {"attempt": {"type": "integer", "minimum": 1},
+    "code": {"enum": ["artifact_corrupt", "unsupported", "invalid_result", "max_runtime_exceeded", "internal"]},
+    "message": {"type": "string", "maxLength": 1024}} }

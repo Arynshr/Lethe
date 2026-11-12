@@ -1,0 +1,7 @@
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["worker_api_version", "capabilities", "wait_ms"],
+  "properties": {
+    "worker_api_version": {"const": "v1"},
+    "capabilities": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["cuda_available", "gpu_count"],
+      "properties": {"cuda_available": {"type": "boolean"}, "gpu_count": {"type": "integer", "minimum": 0, "maximum": 64},
+                     "total_vram_mb": {"type": ["integer", "null"], "minimum": 0, "maximum": 4194304}}},
+    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 30000} } }

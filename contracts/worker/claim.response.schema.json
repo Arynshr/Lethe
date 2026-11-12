@@ -1,0 +1,8 @@
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["job_id", "attempt", "type", "job_spec", "job_spec_schema_version", "required_hardware", "max_runtime_ms"],
+  "properties": {
+    "job_id": {"type": "string", "format": "uuid"}, "attempt": {"type": "integer", "minimum": 1},
+    "type": {"enum": ["train", "unlearn", "evaluate", "drift_check"]},
+    "strategy": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["name", "version"], "properties": {"name": {"type": "string", "maxLength": 64}, "version": {"type": "string", "maxLength": 32}}},
+    "job_spec": {"type": "object"}, "job_spec_schema_version": {"type": "string", "maxLength": 32},
+    "required_hardware": {"enum": ["cpu", "gpu"]}, "max_runtime_ms": {"type": "integer", "minimum": 1},
+    "checkpoint": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["uri", "checksum"], "properties": {"uri": {"type": "string"}, "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}} } }

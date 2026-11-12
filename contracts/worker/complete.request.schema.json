@@ -1,0 +1,8 @@
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["attempt", "artifacts", "metrics", "path_taken"],
+  "properties": {"attempt": {"type": "integer", "minimum": 1},
+    "artifacts": {"type": "array", "maxItems": 16, "items": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["slot_id", "checksum", "size_bytes"],
+      "properties": {"slot_id": {"type": "string", "format": "uuid"}, "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "size_bytes": {"type": "integer", "minimum": 0}}}},
+    "metrics": {"type": "object", "maxProperties": 64, "additionalProperties": {"type": "number", "minimum": -1e30, "maximum": 1e30}},
+    "path_taken": {"type": "string", "pattern": "^[a-z_]{1,64}$"},
+    "checkpoint": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["uri", "checksum"], "properties": {"uri": {"type": "string"}, "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
+    "exclusion_superset_verified": {"type": "boolean"} } }
