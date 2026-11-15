@@ -1,4 +1,5 @@
-# pyright: reportUnknownMemberType=false, reportUnknownArgumentType=false, reportMissingTypeStubs=false, reportUnnecessaryContains=false  # sklearn ships no stubs
+# pyright: reportUnknownMemberType=false, reportUnknownArgumentType=false, reportMissingTypeStubs=false, reportUnnecessaryContains=false
+# (sklearn ships no stubs, hence the relaxed rules above)
 """Reference trainer (platform job `train`): safetensors in, safetensors out, bounded and finite-only."""
 
 from __future__ import annotations

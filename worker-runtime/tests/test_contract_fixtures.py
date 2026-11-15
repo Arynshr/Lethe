@@ -1,4 +1,5 @@
 """Shared fixtures must match contracts/worker schemas (contract layer, testing.md §1)."""
+
 import json
 from pathlib import Path
 

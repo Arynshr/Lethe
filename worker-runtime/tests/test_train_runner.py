@@ -223,7 +223,10 @@ def test_client_maps_statuses_and_never_follows_redirects() -> None:
 
 
 def test_claim_204_is_none_and_token_not_in_repr() -> None:
-    c = _client(lambda r: httpx.Response(204))
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(204)
+
+    c = _client(_handler)
     assert c.claim({"cuda_available": False, "gpu_count": 0, "total_vram_mb": None}, 0) is None
     assert "lw_" not in repr(cfg(Path("/x")))
 

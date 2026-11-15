@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import signal
 import sys
+from types import FrameType
 
 from lethe_worker import capabilities, config
 from lethe_worker.client import Client
@@ -21,8 +22,12 @@ def main() -> int:
         return 1
     cfg.workdir_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     runner = Runner(cfg, Client(cfg), capabilities.detect())
-    signal.signal(signal.SIGTERM, lambda *_: runner.stop.set())
-    signal.signal(signal.SIGINT, lambda *_: runner.stop.set())
+
+    def _stop(_signum: int, _frame: FrameType | None) -> None:
+        runner.stop.set()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
     return runner.run_forever()
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def detect() -> Capabilities:
     """CPU unless torch is installed and reports CUDA. torch lives only in GPU worker images."""
     if importlib.util.find_spec("torch") is None:
         return Capabilities(False, 0, None)
-    import torch  # type: ignore[import-not-found]  # noqa: PLC0415
+    torch: Any = importlib.import_module("torch")  # optional, GPU images only
 
     if not torch.cuda.is_available():
         log.warning("cuda_unavailable_falling_back_to_cpu")
