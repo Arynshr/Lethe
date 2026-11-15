@@ -1,0 +1,8 @@
+/control-plane/internal/auth/ @REPLACE_ME_OWNER
+/control-plane/internal/policy/ @REPLACE_ME_OWNER
+/control-plane/internal/store/ @REPLACE_ME_OWNER
+/control-plane/migrations/ @REPLACE_ME_OWNER
+/.github/ @REPLACE_ME_OWNER
+/deploy/ @REPLACE_ME_OWNER
+/contracts/ @REPLACE_ME_OWNER
+/security.md @REPLACE_ME_OWNER
