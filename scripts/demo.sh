@@ -39,7 +39,7 @@ http POST /v1/auth/login "" "{\"email\":\"$OPEMAIL\",\"password\":\"$OPPW\"}"; e
 OP=$(echo "$BODY" | py "d['token']")
 http POST /v1/users "$OP" '{"email":"x@y.zz","password":"whatever-pass-123","role":"viewer"}'; expect 403 "operator cannot manage users"
 
-http POST /v1/workers "$ADMIN" '{"name":"demo-worker","backend_type":"local"}'; expect 201 "worker created (token shown once)"
+http POST /v1/workers "$ADMIN" "{\"name\":\"demo-worker-$(openssl rand -hex 3)\",\"backend_type\":\"local\"}"; expect 201 "worker created (token shown once)"
 WID=$(echo "$BODY" | py "d['id']"); WTOK=$(echo "$BODY" | py "d['token']")
 CLAIM='{"worker_api_version":"v1","capabilities":{"cuda_available":false,"gpu_count":0},"wait_ms":0}'
 http POST /v1/worker/claim "lw_$(openssl rand -hex 32)" "$CLAIM"; expect 401 "unknown worker token rejected"

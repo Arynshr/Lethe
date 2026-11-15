@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?required}
+    ports: ["127.0.0.1:5432:5432"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_DB: lethe
+      LETHE_APP_DB_PASSWORD: ${LETHE_APP_DB_PASSWORD:?required}
+      LETHE_MIGRATOR_DB_PASSWORD: ${LETHE_MIGRATOR_DB_PASSWORD:?required}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lethe"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  pgdata: {}
