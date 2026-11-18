@@ -88,6 +88,13 @@ for p in "/v1/jobs/$JOB" "/v1/models/$MODEL/versions" "/v1/dataset-versions/$DSV
   http GET "$p" "$OP"; echo "$BODY" | grep -qE 'safetensors|datasets/|models/|checkpoints/|job_spec|lease_owner|"uri"' && fail "response leaks storage/internal data: $p"; done
 ok "no storage URIs or job payloads in any response"
 
+MAN='{"manifests":[{"name":"sisa","version":"1.0.0","api_version":"v1","min_hardware":"cpu","exact_unlearning":true,"supported_metrics":["forget_acc"],"max_state_bytes":1048576,"max_runtime_ms":600000,"job_spec_schema":{"type":"object"}}]}'
+http POST /v1/worker/strategies "$WTOK" "$MAN"; expect 200 "strategy registered (disabled)"
+http POST /v1/worker/strategies "$WTOK" "${MAN/\"cpu\"/\"gpu\"}"; expect 409 "changed manifest rejected"
+http GET /v1/strategies "$ADMIN"; expect 200 "strategies listed"
+SID=$(echo "$BODY" | py "[i['id'] for i in d['items'] if i['name']=='sisa'][0]")
+http POST "/v1/strategies/$SID/enable" "$OP" '{}'; expect 403 "operator cannot enable strategy"
+http POST "/v1/strategies/$SID/enable" "$ADMIN" '{}'; expect 200 "admin enabled strategy"
 OLDTOK=$WTOK; http POST "/v1/workers/$WID/rotate" "$ADMIN" '{}'; expect 200 "worker token rotated"
 WTOK=$(echo "$BODY" | py "d['token']")
 http POST /v1/worker/claim "$OLDTOK" "$CLAIM"; expect 401 "rotated-out token rejected immediately"
