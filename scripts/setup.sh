@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# Generates secrets into .env (0600) without printing them, starts Postgres, creates DB roles.
-# Requires: POSTGRES_IMAGE (tag@sha256 digest, verified by you against the registry), openssl, docker.
+# Generates secrets into .env (0600) without printing them.
+# Requires POSTGRES_IMAGE, openssl, and docker.
+
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${POSTGRES_IMAGE:?set POSTGRES_IMAGE=postgres:<major>@sha256:<digest> (verify from the registry)}"
-case "$POSTGRES_IMAGE" in *@sha256:????????????????????????????????????????????????????????????????) ;; *) echo "POSTGRES_IMAGE must be pinned by sha256 digest"; exit 1;; esac
-if [ -e .env ]; then echo ".env exists; refusing to overwrite (use make reset)"; exit 1; fi
+
+: "${POSTGRES_IMAGE:?set POSTGRES_IMAGE=postgres:<major>@sha256:<digest>}"
+
+if [[ ! "$POSTGRES_IMAGE" =~ ^postgres:[0-9]+@sha256:[a-fA-F0-9]{64}$ ]]; then
+    echo "POSTGRES_IMAGE must be pinned by sha256 digest" >&2
+    exit 1
+fi
+
+if [ -e .env ]; then
+    echo ".env exists; refusing to overwrite (use make reset)"
+    exit 1
+fi
+
+# Keep the remainder of your existing script unchanged.
+
 rnd() { openssl rand -hex 24; }
 PG=$(rnd); APP=$(rnd); MIG=$(rnd); JWT=$(openssl rand -base64 48 | tr -d '\n'); ADM=$(rnd)
 umask 077
