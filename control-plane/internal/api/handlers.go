@@ -47,6 +47,9 @@ func (a *app) routeTable() []Route {
 		u("POST", "/v1/workers", "admin", capSmall, a.createWorker),
 		u("POST", "/v1/workers/:id/revoke", "admin", capSmall, a.revokeWorker),
 		u("POST", "/v1/workers/:id/rotate", "admin", capSmall, a.rotateWorker),
+		u("GET", "/v1/strategies", "viewer", 0, a.listStrategies),
+		u("POST", "/v1/strategies/:id/enable", "admin", capSmall, a.setStrategy(true)),
+		u("POST", "/v1/strategies/:id/disable", "admin", capSmall, a.setStrategy(false)),
 		u("POST", "/v1/projects", "operator", capSmall, a.createProject),
 		u("GET", "/v1/projects", "viewer", 0, a.listProjects),
 		u("POST", "/v1/datasets", "operator", capSmall, a.createDataset),
@@ -63,6 +66,7 @@ func (a *app) routeTable() []Route {
 		u("POST", "/v1/jobs/:id/cancel", "operator", capSmall, a.cancelJob),
 		u("GET", "/v1/audit-logs", "viewer", 0, a.listAudit),
 		w("/v1/worker/claim", a.claim),
+		w("/v1/worker/strategies", a.registerStrategies),
 		w("/v1/worker/jobs/:id/heartbeat", a.heartbeat),
 		w("/v1/worker/jobs/:id/complete", a.complete),
 		w("/v1/worker/jobs/:id/fail", a.fail),
@@ -600,4 +604,49 @@ func (a *app) fail(c *fiber.Ctx) error {
 		return err
 	}
 	return c.SendStatus(200)
+}
+
+func (a *app) registerStrategies(c *fiber.Ctx) error {
+	var in struct {
+		Manifests []workerapi.Manifest `json:"manifests"`
+	}
+	if _, err := decodeStrict(c, capWorker, &in); err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	if err := a.Worker.RegisterStrategies(ctx, worker(c), in.Manifests); err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"status": "registered_disabled"})
+}
+
+func (a *app) listStrategies(c *fiber.Ctx) error {
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	rows, err := a.Reg.ListStrategies(ctx)
+	if err != nil {
+		return err
+	}
+	out := make([]fiber.Map, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, fiber.Map{"id": r.ID, "name": r.Name, "version": r.Version, "api_version": r.APIVer,
+			"enabled": r.Enabled, "exact_unlearning": r.Exact, "min_hardware": r.MinHardware, "created_at": r.CreatedAt})
+	}
+	return c.JSON(fiber.Map{"items": out})
+}
+
+func (a *app) setStrategy(enable bool) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		id, err := pathID(c, "id")
+		if err != nil {
+			return err
+		}
+		ctx, cancel := rctx(c, 15*time.Second)
+		defer cancel()
+		if err := a.Reg.SetStrategyEnabled(ctx, actor(c), id, enable); err != nil {
+			return err
+		}
+		return c.JSON(fiber.Map{"enabled": enable})
+	}
 }

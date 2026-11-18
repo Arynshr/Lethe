@@ -34,6 +34,13 @@ const (
 	BootstrapAdmin     = "bootstrap_admin"
 	RateLimitTrip      = "rate_limit_trip"
 	AdmissionRejection = "admission_rejected"
+	StrategyRegister   = "strategy_register"
+	StrategyEnable     = "strategy_enable"
+	StrategyDisable    = "strategy_disable"
+	ManifestConflict   = "manifest_conflict"
+	JobStale           = "job_stale"
+	JobRetryQueued     = "job_retry_queued"
+	MaxRuntimeKill     = "max_runtime_exceeded"
 )
 
 // allowed maps each action to the only metadata keys it may carry. Never add free-form keys,
@@ -44,6 +51,8 @@ var allowed = map[string][]string{
 	JobComplete: {"attempt", "artifacts"}, JobFail: {"attempt", "code"}, JobCancel: {"from"},
 	StaleAttempt: {"reason", "attempt"}, RevokedTokenUse: {"count", "window_s"}, InvalidResult: {"attempt", "reason"},
 	BootstrapAdmin: {}, RateLimitTrip: {"route", "count", "window_s"}, AdmissionRejection: {"backend_type"},
+	StrategyRegister: {}, StrategyEnable: {}, StrategyDisable: {}, ManifestConflict: {},
+	JobStale: {"attempt"}, JobRetryQueued: {"attempt"}, MaxRuntimeKill: {"attempt"},
 }
 
 // Actions lists every action name (for the wording lint).

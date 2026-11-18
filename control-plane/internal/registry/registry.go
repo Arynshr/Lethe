@@ -117,6 +117,28 @@ func (s *Service) RevokeWorker(ctx context.Context, a Actor, id uuid.UUID) error
 	})
 }
 
+// ListStrategies returns registered strategies (response-safe projection).
+func (s *Service) ListStrategies(ctx context.Context) ([]store.Strategy, error) {
+	return store.ListStrategies(ctx, s.DB.Pool())
+}
+
+// SetStrategyEnabled (admin) enables or disables a registered strategy; audited in the same transaction.
+func (s *Service) SetStrategyEnabled(ctx context.Context, a Actor, id uuid.UUID, enabled bool) error {
+	if !a.atLeast("admin") {
+		return ErrForbidden
+	}
+	action := audit.StrategyDisable
+	if enabled {
+		action = audit.StrategyEnable
+	}
+	return s.DB.Tx(ctx, func(q store.Q) error {
+		if err := store.SetStrategyEnabled(ctx, q, id, enabled); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, action, "strategy", id, nil)
+	})
+}
+
 // RotateWorker (admin) issues a new token (shown once) and revokes the old ones immediately.
 func (s *Service) RotateWorker(ctx context.Context, a Actor, id uuid.UUID) (string, error) {
 	if !a.atLeast("admin") {

@@ -176,12 +176,16 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		log.Error("boot.refused", "code", "internal", "reason", "route registry")
 		return 1
 	}
+	sweeper := &scheduler.Sweeper{DB: db, Now: time.Now, StaleAfter: cfg.StaleAfter, Log: log}
+	swDone := make(chan struct{})
+	go func() { defer close(swDone); sweeper.Run(ctx, cfg.SweepInterval) }()
 	errc := make(chan error, 1)
 	go func() { errc <- app.Listen(cfg.ListenAddr) }()
 	log.Info("server.listening", "listen_addr", cfg.ListenAddr)
 	select {
 	case <-ctx.Done():
 		_ = app.ShutdownWithTimeout(35 * time.Second)
+		<-swDone
 		log.Info("server.stopped")
 		return 0
 	case err := <-errc:
