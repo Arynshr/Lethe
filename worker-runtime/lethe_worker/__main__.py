@@ -1,4 +1,4 @@
-"""Entry point: `python -m lethe_worker`. Secrets are read once and scrubbed from the environment."""
+"""Worker entry point."""
 
 from __future__ import annotations
 
@@ -8,20 +8,38 @@ import sys
 from types import FrameType
 
 from lethe_worker import capabilities, config
-from lethe_worker.client import Client
+from lethe_worker.client import ApiError, Client, UnauthorizedError
+from lethe_worker.errors import LetheError
 from lethe_worker.logging_setup import setup
 from lethe_worker.runner import Runner
+from lethe_worker.strategies import discover
 
 
 def main() -> int:
     setup()
+    log = logging.getLogger("lethe.worker")
     try:
         cfg = config.load()
+        strategies = discover()
+    except LetheError as e:
+        log.error("boot.refused", extra={"fields": {"code": e.code}})
+        return 1
     except ValueError:
-        logging.getLogger("lethe.worker").error("boot.refused", extra={"fields": {"code": "invalid_config"}})
+        log.error("boot.refused", extra={"fields": {"code": "invalid_config"}})
         return 1
     cfg.workdir_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    runner = Runner(cfg, Client(cfg), capabilities.detect())
+    client = Client(cfg)
+    if strategies:
+        try:
+            client.register_strategies([s.describe() for s in strategies.values()])
+        except UnauthorizedError:
+            log.error("worker.auth_rejected", extra={"fields": {"code": "unauthorized"}})
+            return 1
+        except ApiError as e:
+            log.error("boot.strategy_registration_failed", extra={"fields": {"status": e.status, "code": e.code}})
+            if e.status == 409:  # manifest differs from the registered one: refuse to run mismatched code
+                return 1
+    runner = Runner(cfg, client, capabilities.detect(), strategies=strategies)
 
     def _stop(_signum: int, _frame: FrameType | None) -> None:
         runner.stop.set()

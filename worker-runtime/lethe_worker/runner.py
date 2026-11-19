@@ -10,7 +10,7 @@ import logging
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from pydantic import ValidationError
@@ -19,8 +19,10 @@ from lethe_worker.capabilities import Capabilities
 from lethe_worker.checkpoint import read_verified, write_atomic
 from lethe_worker.client import ApiError, Client, StaleAttemptError, UnauthorizedError
 from lethe_worker.config import WorkerConfig
+from lethe_worker.ctx import JobCtx
 from lethe_worker.errors import LetheError
-from lethe_worker.models import Claim, TrainSpec
+from lethe_worker.models import Claim, StrategySpec, TrainSpec
+from lethe_worker.strategies import Strategy, StrategyKey
 from lethe_worker.train import train
 from lethe_worker.uri import validate_key
 
@@ -50,15 +52,23 @@ class Heartbeat:
         self._t0 = time.monotonic()
         self._stop = threading.Event()
         self.lost = threading.Event()
+        self._cp: tuple[str, str] | None = None  # latest reported checkpoint; resent on every beat
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
     def beat(self) -> None:
         try:
-            self._c.heartbeat(self._claim.job_id, self._claim.attempt, int((time.monotonic() - self._t0) * 1000))
+            self._c.heartbeat(
+                self._claim.job_id, self._claim.attempt, int((time.monotonic() - self._t0) * 1000), self._cp
+            )
         except StaleAttemptError:
             self.lost.set()
         except ApiError:
             pass  # transient; the next beat retries, the control plane decides staleness
+
+    def report_checkpoint(self, key: str, checksum: str) -> None:
+        """Report immediately so a crash right after still resumes from this checkpoint."""
+        self._cp = (key, checksum)
+        self.beat()
 
     def _loop(self) -> None:
         while not self._stop.wait(self._interval):
@@ -81,7 +91,9 @@ class Runner:
         caps: Capabilities,
         heartbeat_s: float = HEARTBEAT_S,
         wait_ms: int = 20000,
+        strategies: Mapping[StrategyKey, Strategy] | None = None,
     ) -> None:
+        self._strategies: dict[StrategyKey, Strategy] = dict(strategies or {})
         self._cfg, self._client, self._caps = cfg, client, caps
         self._hb_s, self._wait_ms = heartbeat_s, wait_ms
         self.stop = threading.Event()  # set by SIGTERM: finish the current job, claim nothing new
@@ -116,19 +128,21 @@ class Runner:
 
     def _process(self, claim: Claim, hb: Heartbeat) -> None:
         try:
-            body = self._execute(claim)
+            body = self._execute(claim, hb)
             if hb.lost.is_set():
                 _evt("job.abandoned", job_id=str(claim.job_id), attempt=claim.attempt)
                 return
             self._client.complete(claim.job_id, body)
             _evt("job.completed", job_id=str(claim.job_id), attempt=claim.attempt)
-        except StaleAttemptError:
+        except (StaleAttemptError, InterruptedError):
             _evt("job.abandoned", job_id=str(claim.job_id), attempt=claim.attempt)
         except LetheError as e:
             self._fail(
                 claim,
                 e.code if e.code in ("artifact_corrupt", "invalid_result", "unsupported") else "internal",
             )
+        except ValueError:  # plugin/input contract violation (incl. StrategyInputError)
+            self._fail(claim, "invalid_result")
         except Exception:  # noqa: BLE001 - never leak exception text; report a fixed message
             self._fail(claim, "internal")
 
@@ -139,7 +153,11 @@ class Runner:
         except StaleAttemptError:
             pass
 
-    def _execute(self, claim: Claim) -> dict[str, Any]:
+    def _execute(self, claim: Claim, hb: Heartbeat | None = None) -> dict[str, Any]:
+        if claim.type == "train" and claim.job_spec_schema_version == "sisa_train.v1":
+            if hb is None:
+                raise LetheError("unsupported", "strategy jobs need a live lease", retryable=False)
+            return self._execute_strategy(claim, hb)
         if claim.type != "train" or claim.job_spec_schema_version != "train.v1":
             raise LetheError("unsupported", "unsupported job", retryable=False)
         try:
@@ -160,4 +178,31 @@ class Runner:
             "path_taken": "train",
             "metrics": metrics,
             "artifacts": [{"slot_id": str(slot.slot_id), "checksum": w.checksum, "size_bytes": w.size_bytes}],
+        }
+
+    def _execute_strategy(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
+        try:
+            spec = StrategySpec.model_validate_json(json.dumps(claim.job_spec))
+        except ValidationError as e:
+            raise LetheError("unsupported", "unsupported spec", retryable=False) from e
+        strategy = self._strategies.get((spec.strategy.name, spec.strategy.version))
+        if strategy is None:
+            raise LetheError("unsupported", "strategy not installed on this worker", retryable=False)
+        ctx = JobCtx(
+            root=self._cfg.artifact_root,
+            job_id=claim.job_id,
+            attempt=claim.attempt,
+            prefix=spec.checkpoint_prefix,
+            slots={s.kind: s for s in spec.slots},
+            resume=claim.checkpoint,
+            report=hb.report_checkpoint,
+            lost=hb.lost.is_set,
+            wait=hb.lost.wait,
+        )
+        out = strategy.execute(dict(claim.job_spec), ctx)
+        return {
+            "attempt": claim.attempt,
+            "path_taken": out["path_taken"],
+            "metrics": out["metrics"],
+            "artifacts": out["artifacts"],
         }

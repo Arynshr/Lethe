@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Lethe compute-plane worker runtime"
 requires-python = ">=3.11"
 # Versions are pinned by `uv lock` (hashed uv.lock). Run it online and review the resolved versions.
-dependencies = ["pydantic", "numpy", "scikit-learn", "safetensors", "httpx"]
+dependencies = ["pydantic", "numpy", "scikit-learn", "safetensors", "httpx", "lethe-sisa"]
+
+[tool.uv.sources]
+lethe-sisa = { path = "../plugins/unlearning_strategies/sisa", editable = true }
 
 [dependency-groups]
 dev = ["pytest", "ruff", "pyright"]
@@ -22,7 +25,7 @@ include = ["lethe_worker", "tests"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "../plugins/unlearning_strategies/sisa/tests"]
 
 [build-system]
 requires = ["setuptools"]

@@ -65,7 +65,8 @@ class FakeClient:
         c, self.claim_obj = self.claim_obj, None
         return c
 
-    def heartbeat(self, job: UUID, attempt: int, elapsed_ms: int) -> None:
+    def heartbeat(self, job: UUID, attempt: int, elapsed_ms: int, checkpoint: tuple[str, str] | None = None) -> None:
+        del job, attempt, elapsed_ms, checkpoint
         self.beats += 1
         if self.stale:
             raise StaleAttemptError

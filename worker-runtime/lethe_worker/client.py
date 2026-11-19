@@ -71,8 +71,14 @@ class Client:
             None if r.status_code == 204 else Claim.model_validate_json(r.content)
         )  # JSON mode: strict yet accepts UUID strings
 
-    def heartbeat(self, job: UUID, attempt: int, elapsed_ms: int) -> None:
-        self._post(f"/v1/worker/jobs/{job}/heartbeat", {"attempt": attempt, "elapsed_ms": elapsed_ms})
+    def heartbeat(self, job: UUID, attempt: int, elapsed_ms: int, checkpoint: tuple[str, str] | None = None) -> None:
+        body: dict[str, Any] = {"attempt": attempt, "elapsed_ms": elapsed_ms}
+        if checkpoint is not None:
+            body["checkpoint"] = {"key": checkpoint[0], "checksum": checkpoint[1]}
+        self._post(f"/v1/worker/jobs/{job}/heartbeat", body)
+
+    def register_strategies(self, manifests: list[dict[str, Any]]) -> None:
+        self._post("/v1/worker/strategies", {"manifests": manifests})
 
     def complete(self, job: UUID, body: dict[str, Any]) -> None:
         self._post(f"/v1/worker/jobs/{job}/complete", body)
