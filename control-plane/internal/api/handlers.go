@@ -356,13 +356,16 @@ func (a *app) getModelVersion(c *fiber.Ctx) error {
 
 func (a *app) createExperiment(c *fiber.Ctx) error {
 	var in struct {
-		ProjectID        uuid.UUID `json:"project_id"`
-		ModelID          uuid.UUID `json:"model_id"`
-		DatasetVersionID uuid.UUID `json:"dataset_version_id"`
-		BackendType      string    `json:"backend_type"`
+		ProjectID        uuid.UUID  `json:"project_id"`
+		ModelID          uuid.UUID  `json:"model_id"`
+		DatasetVersionID uuid.UUID  `json:"dataset_version_id"`
+		BackendType      string     `json:"backend_type"`
+		StrategyID       *uuid.UUID `json:"strategy_id"`
 		Params           *struct {
-			Seed    int `json:"seed"`
-			MaxIter int `json:"max_iter"`
+			Seed         int `json:"seed"`
+			MaxIter      int `json:"max_iter"`
+			Shards       int `json:"shards"`
+			ShardDelayMs int `json:"shard_delay_ms"`
 		} `json:"params"`
 	}
 	raw, err := decodeStrict(c, capJSON, &in)
@@ -380,7 +383,9 @@ func (a *app) createExperiment(c *fiber.Ctx) error {
 	}
 	if in.Params != nil {
 		ei.Seed, ei.MaxIter = in.Params.Seed, in.Params.MaxIter
+		ei.Shards, ei.ShardDelayMs = in.Params.Shards, in.Params.ShardDelayMs
 	}
+	ei.StrategyID = in.StrategyID
 	h := sha256.Sum256(raw)
 	ctx, cancel := rctx(c, 20*time.Second)
 	defer cancel()
@@ -414,7 +419,11 @@ func (a *app) getJob(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(jobDTO(j, m))
+	d := jobDTO(j, m)
+	if d["has_checkpoint"], err = a.Reg.JobHasCheckpoint(ctx, id); err != nil {
+		return err
+	}
+	return c.JSON(d)
 }
 
 func (a *app) listJobs(c *fiber.Ctx) error {
@@ -522,9 +531,13 @@ func (a *app) heartbeat(c *fiber.Ctx) error {
 		return err
 	}
 	var in struct {
-		Attempt   *int            `json:"attempt"`
-		ElapsedMs *int64          `json:"elapsed_ms"`
-		Progress  json.RawMessage `json:"progress"`
+		Attempt    *int            `json:"attempt"`
+		ElapsedMs  *int64          `json:"elapsed_ms"`
+		Progress   json.RawMessage `json:"progress"`
+		Checkpoint *struct {
+			Key      string `json:"key"`
+			Checksum string `json:"checksum"`
+		} `json:"checkpoint"`
 	}
 	if _, err := decodeStrict(c, capWorker, &in); err != nil {
 		return err
@@ -535,7 +548,11 @@ func (a *app) heartbeat(c *fiber.Ctx) error {
 	}
 	ctx, cancel := rctx(c, 10*time.Second)
 	defer cancel()
-	if err := a.Worker.Heartbeat(ctx, worker(c), id, *in.Attempt); err != nil {
+	var cp *store.CheckpointRef
+	if in.Checkpoint != nil {
+		cp = &store.CheckpointRef{Key: in.Checkpoint.Key, Checksum: in.Checkpoint.Checksum}
+	}
+	if err := a.Worker.HeartbeatWithCheckpoint(ctx, worker(c), id, *in.Attempt, cp); err != nil {
 		return err
 	}
 	return c.SendStatus(200)
