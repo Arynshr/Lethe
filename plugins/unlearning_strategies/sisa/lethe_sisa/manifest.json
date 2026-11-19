@@ -1,0 +1,78 @@
+{
+  "name": "sisa",
+  "version": "1.0.1",
+  "api_version": "v1",
+  "min_hardware": "cpu",
+  "exact_unlearning": true,
+  "supported_metrics": [
+    "train_accuracy",
+    "n_samples",
+    "n_features",
+    "shards",
+    "shards_resumed"
+  ],
+  "max_state_bytes": 16777216,
+  "max_runtime_ms": 3600000,
+  "job_spec_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": [
+      "kind",
+      "strategy",
+      "params",
+      "dataset",
+      "slots",
+      "checkpoint_prefix"
+    ],
+    "properties": {
+      "kind": {
+        "const": "train"
+      },
+      "strategy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "const": "sisa"
+          },
+          "version": {
+            "const": "1.0.1"
+          }
+        }
+      },
+      "params": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "seed",
+          "max_iter",
+          "shards"
+        ],
+        "properties": {
+          "seed": {
+            "type": "integer"
+          },
+          "max_iter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "shards": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 16
+          },
+          "shard_delay_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000
+          }
+        }
+      }
+    }
+  }
+}
