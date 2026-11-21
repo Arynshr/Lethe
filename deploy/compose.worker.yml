@@ -1,0 +1,31 @@
+# Second ("remote") worker container. Overlay: docker compose -f deploy/compose.dev.yml -f deploy/compose.worker.yml --profile remote up worker-remote
+# Hardening per SEC-RUN-05: non-root, read-only rootfs, no caps, no-new-privileges, pid/mem/cpu limits, no docker socket, no host network.
+# The API URL MUST be https (SEC-WRK-10): a container cannot use the loopback --insecure-local exception, so put a TLS-terminating
+# reverse proxy in front of the control plane (see README "Remote worker container"). Token: its own .env.worker2 (0600), never shared.
+services:
+  worker-remote:
+    profiles: ["remote"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+      args:
+        PYTHON_IMAGE: "${WORKER_PYTHON_IMAGE:?pin python by digest}"
+        UV_IMAGE: "${WORKER_UV_IMAGE:?pin uv by digest}"
+    image: lethe-worker:dev
+    user: "${LETHE_UID:?export LETHE_UID=$(id -u)}:${LETHE_GID:?export LETHE_GID=$(id -g)}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1.0
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=128m,mode=0700"
+    env_file: ../.env.worker2
+    environment:
+      LETHE_API_URL: "${LETHE_REMOTE_API_URL:?https URL of the API}"
+      LETHE_WORKDIR: /tmp/work
+      LETHE_ARTIFACT_DIR: /data/artifacts
+    volumes:
+      # dev-only shared artifact directory (SEC-RUN-05 permits only the dev artifact dir as a host mount)
+      - "${LETHE_ARTIFACT_HOST_DIR:?absolute path of the API's artifact dir}:/data/artifacts"

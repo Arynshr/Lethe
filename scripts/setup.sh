@@ -1,24 +1,16 @@
 #!/usr/bin/env bash
-# Generates secrets into .env (0600) without printing them.
-# Requires POSTGRES_IMAGE, openssl, and docker.
-
+# Generates secrets into .env (0600) without printing them, starts Postgres, creates DB roles.
+# Requires: POSTGRES_IMAGE (tag@sha256 digest, verified by you against the registry), openssl, docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-: "${POSTGRES_IMAGE:?set POSTGRES_IMAGE=postgres:<major>@sha256:<digest>}"
-
-if [[ ! "$POSTGRES_IMAGE" =~ ^postgres:[0-9]+@sha256:[a-fA-F0-9]{64}$ ]]; then
-    echo "POSTGRES_IMAGE must be pinned by sha256 digest" >&2
-    exit 1
+: "${POSTGRES_IMAGE:?set POSTGRES_IMAGE=postgres:<major>@sha256:<digest> (verify from the registry)}"
+# CI variables and pasted values often carry a trailing newline/CR/space that no glob or ^$ regex will accept: normalize first.
+POSTGRES_IMAGE="$(printf '%s' "$POSTGRES_IMAGE" | tr -d '[:space:]')"; export POSTGRES_IMAGE
+if [[ ! "$POSTGRES_IMAGE" =~ ^([a-z0-9._:/-]+/)?postgres:[0-9][0-9A-Za-z._-]*@sha256:[0-9a-f]{64}$ ]]; then
+  # An image reference is not a secret; ${var@Q} exposes hidden characters so the cause is visible.
+  echo "POSTGRES_IMAGE must be pinned by sha256 digest (length ${#POSTGRES_IMAGE}, value ${POSTGRES_IMAGE@Q})" >&2; exit 1
 fi
-
-if [ -e .env ]; then
-    echo ".env exists; refusing to overwrite (use make reset)"
-    exit 1
-fi
-
-# Keep the remainder of your existing script unchanged.
-
+if [ -e .env ]; then echo ".env exists; refusing to overwrite (use make reset)"; exit 1; fi
 rnd() { openssl rand -hex 24; }
 PG=$(rnd); APP=$(rnd); MIG=$(rnd); JWT=$(openssl rand -base64 48 | tr -d '\n'); ADM=$(rnd)
 umask 077
