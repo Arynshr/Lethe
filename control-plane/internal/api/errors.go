@@ -10,6 +10,7 @@ import (
 
 	"lethe/contracts"
 	"lethe/control-plane/internal/auth"
+	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/registry"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
@@ -29,7 +30,10 @@ var messages = map[string]string{
 	"stale_attempt": "stale attempt", "hardware_unavailable": "no eligible worker for the required hardware",
 	"rate_limited": "too many requests", "admission_rejected": "admission limit reached, retry later",
 	"service_unavailable": "service unavailable", "internal": "internal error", "unsupported": "unsupported",
-	"invalid_result": "result rejected",
+	"invalid_result": "result rejected", "base_moved": "the model's current version changed since this repair was created",
+	"plan_denied": "plan denied", "policy_indeterminate": "policy could not decide; denied", "policy_denied": "denied by policy",
+	"no_eligible_strategy": "no enabled strategy can satisfy this request", "forgotten_id_reintroduced": "dataset has tombstones; append refused",
+	"artifact_corrupt": "artifact checksum mismatch", "max_runtime_exceeded": "max runtime exceeded",
 }
 
 // classify maps any error to a stable code; it is the single place error text is decided (SEC-API-07).
@@ -42,8 +46,22 @@ func classify(err error) string {
 		return "unauthorized"
 	case errors.Is(err, auth.ErrThrottled), errors.Is(err, auth.ErrBusy):
 		return "rate_limited"
-	case errors.Is(err, registry.ErrForbidden):
+	case errors.Is(err, registry.ErrForbidden), errors.Is(err, policy.ErrSelfApproval):
 		return "forbidden"
+	case errors.Is(err, policy.ErrIndeterminate):
+		return "policy_indeterminate"
+	case errors.Is(err, policy.ErrDenied):
+		return "policy_denied"
+	case errors.Is(err, policy.ErrBaseMoved):
+		return "base_moved"
+	case errors.Is(err, policy.ErrNoStrategy):
+		return "no_eligible_strategy"
+	case errors.Is(err, store.ErrTombstones):
+		return "forgotten_id_reintroduced"
+	case errors.Is(err, workerapi.ErrPlanDenied):
+		return "plan_denied"
+	case errors.Is(err, policy.ErrNotPending):
+		return "conflict"
 	case errors.Is(err, registry.ErrValidation), errors.Is(err, workerapi.ErrInvalidPayload), errors.Is(err, store.ErrBadCursor),
 		errors.Is(err, store.ErrBadKey), errors.Is(err, store.ErrTooSlow), errors.Is(err, errBadRequest):
 		return "validation_failed"

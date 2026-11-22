@@ -14,6 +14,7 @@ import (
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/config"
 	"lethe/control-plane/internal/registry"
+	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/workerapi"
 )
@@ -30,6 +31,7 @@ type Deps struct {
 	Auth      *auth.Service
 	Reg       *registry.Service
 	Worker    *workerapi.Service
+	Repair    *repair.Service
 	Agg       *audit.Aggregator
 	Log       *slog.Logger
 	Contracts contracts.Enums

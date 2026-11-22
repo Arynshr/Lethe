@@ -16,6 +16,7 @@ import (
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/registry"
+	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/workerapi"
@@ -33,6 +34,7 @@ func (a *app) routeTable() []Route {
 	login := &Limit{Max: 20, Window: time.Minute}
 	wl := &Limit{Max: 1200, Window: time.Minute, ByPrincipal: true}
 	up := &Limit{Max: 10, Window: time.Minute, ByPrincipal: true}
+	rc := &Limit{Max: 20, Window: time.Minute, ByPrincipal: true} // repair creation (SEC-API-11)
 	u := func(m, p, role string, cap int64, h fiber.Handler) Route {
 		return Route{Method: m, Path: p, Chain: ChainUser, Role: role, BodyCap: cap, Handler: h}
 	}
@@ -61,12 +63,20 @@ func (a *app) routeTable() []Route {
 		u("GET", "/v1/models/:id/versions", "viewer", 0, a.listModelVersions),
 		u("GET", "/v1/model-versions/:id", "viewer", 0, a.getModelVersion),
 		u("POST", "/v1/experiments", "operator", capJSON, a.createExperiment),
+		{Method: "POST", Path: "/v1/repair-requests", Chain: ChainUser, Role: "operator", BodyCap: repair.BodyCap, Limit: rc, Handler: a.createRepair},
+		u("GET", "/v1/repair-requests", "viewer", 0, a.listRepairs),
+		u("GET", "/v1/repair-requests/:id", "viewer", 0, a.getRepair),
+		u("POST", "/v1/repair-requests/:id/approve", "admin", capSmall, a.approveRepair),
+		u("POST", "/v1/repair-requests/:id/reject", "admin", capSmall, a.rejectRepair),
+		u("POST", "/v1/repair-requests/:id/cancel", "operator", capSmall, a.cancelRepair),
+		u("POST", "/v1/model-versions/:id/promote", "admin", capSmall, a.promoteModelVersion),
 		u("GET", "/v1/jobs", "viewer", 0, a.listJobs),
 		u("GET", "/v1/jobs/:id", "viewer", 0, a.getJob),
 		u("POST", "/v1/jobs/:id/cancel", "operator", capSmall, a.cancelJob),
 		u("GET", "/v1/audit-logs", "viewer", 0, a.listAudit),
 		w("/v1/worker/claim", a.claim),
 		w("/v1/worker/strategies", a.registerStrategies),
+		w("/v1/worker/jobs/:id/plan", a.plan),
 		w("/v1/worker/jobs/:id/heartbeat", a.heartbeat),
 		w("/v1/worker/jobs/:id/complete", a.complete),
 		w("/v1/worker/jobs/:id/fail", a.fail),
@@ -585,6 +595,7 @@ func (a *app) complete(c *fiber.Ctx) error {
 		return errBadRequest
 	}
 	ci := workerapi.CompleteInput{Attempt: *in.Attempt, Metrics: in.Metrics, PathTaken: in.PathTaken}
+	ci.ExclusionVerified = in.ExclusionVerified != nil && *in.ExclusionVerified
 	for _, x := range in.Artifacts {
 		ci.Artifacts = append(ci.Artifacts, workerapi.ArtifactIn{SlotID: x.SlotID, Checksum: x.Checksum, SizeBytes: x.SizeBytes})
 	}
