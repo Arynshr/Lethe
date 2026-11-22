@@ -17,18 +17,22 @@ from pydantic import ValidationError
 
 from lethe_worker.capabilities import Capabilities
 from lethe_worker.checkpoint import read_verified, write_atomic
-from lethe_worker.client import ApiError, Client, StaleAttemptError, UnauthorizedError
+from lethe_worker.client import ApiError, Client, PlanDeniedError, StaleAttemptError, UnauthorizedError
 from lethe_worker.config import WorkerConfig
 from lethe_worker.ctx import JobCtx
+from lethe_worker.datareader import MAX_REQUEST_IDS, DataReader, parse_id_list
 from lethe_worker.errors import LetheError
-from lethe_worker.models import Claim, StrategySpec, TrainSpec
+from lethe_worker.evaluation import evaluate
+from lethe_worker.models import Claim, EvaluateSpec, StrategySpec, TrainSpec, UnlearnSpec
 from lethe_worker.strategies import Strategy, StrategyKey
-from lethe_worker.train import train
+from lethe_worker.train import fit
 from lethe_worker.uri import validate_key
+
+MAX_MODEL_BYTES = 64 << 20
+MAX_IDLIST_BYTES = 32 << 20
 
 log = logging.getLogger("lethe.worker")
 HEARTBEAT_S = 30.0
-MAX_DATASET_BYTES = 256 << 20
 
 
 def _evt(event: str, **fields: object) -> None:
@@ -134,6 +138,8 @@ class Runner:
                 return
             self._client.complete(claim.job_id, body)
             _evt("job.completed", job_id=str(claim.job_id), attempt=claim.attempt)
+        except PlanDeniedError:  # the server already ended the job and repair; nothing to report
+            _evt("job.plan_denied", job_id=str(claim.job_id), attempt=claim.attempt)
         except (StaleAttemptError, InterruptedError):
             _evt("job.abandoned", job_id=str(claim.job_id), attempt=claim.attempt)
         except LetheError as e:
@@ -158,6 +164,14 @@ class Runner:
             if hb is None:
                 raise LetheError("unsupported", "strategy jobs need a live lease", retryable=False)
             return self._execute_strategy(claim, hb)
+        if claim.type == "unlearn" and claim.job_spec_schema_version == "sisa_unlearn.v1":
+            if hb is None:
+                raise LetheError("unsupported", "repair jobs need a live lease", retryable=False)
+            return self._execute_unlearn(claim, hb)
+        if claim.type == "evaluate" and claim.job_spec_schema_version == "evaluate.v1":
+            if hb is None:
+                raise LetheError("unsupported", "repair jobs need a live lease", retryable=False)
+            return self._execute_evaluate(claim, hb)
         if claim.type != "train" or claim.job_spec_schema_version != "train.v1":
             raise LetheError("unsupported", "unsupported job", retryable=False)
         try:
@@ -168,16 +182,85 @@ class Runner:
         validate_key(spec.dataset.key, "datasets")
         slot = spec.slots[0]
         validate_key(slot.key, "models")
-        data = read_verified(
-            root, spec.dataset.key, spec.dataset.checksum, MAX_DATASET_BYTES
-        )  # checksum BEFORE parsing
-        model, metrics = train(data, seed=spec.params.seed, max_iter=spec.params.max_iter)
+
+        def read_input(key: str, checksum: str, max_bytes: int) -> bytes:
+            validate_key(key, "datasets", "models")
+            return read_verified(root, key, checksum, max_bytes)
+
+        rows = DataReader(read_input).read(
+            spec.dataset.model_dump(mode="json"),
+            spec.dataset.exclusion.model_dump() if spec.dataset.exclusion else None,
+        )
+        model, metrics = fit(rows.x, rows.y, seed=spec.params.seed, max_iter=spec.params.max_iter)
         w = write_atomic(root, slot.key, model)
         return {
             "attempt": claim.attempt,
             "path_taken": "train",
             "metrics": metrics,
             "artifacts": [{"slot_id": str(slot.slot_id), "checksum": w.checksum, "size_bytes": w.size_bytes}],
+        }
+
+    def _ctx(self, claim: Claim, prefix: str, slots: Mapping[str, Any], hb: Heartbeat | None) -> JobCtx:
+        return JobCtx(
+            root=self._cfg.artifact_root,
+            job_id=claim.job_id,
+            attempt=claim.attempt,
+            prefix=prefix,
+            slots=slots,
+            resume=claim.checkpoint,
+            report=hb.report_checkpoint if hb else (lambda _k, _c: None),
+            lost=hb.lost.is_set if hb else (lambda: False),
+            wait=hb.lost.wait if hb else (lambda _t: False),
+        )
+
+    def _execute_unlearn(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
+        """classify (DataReader) → plan (server policy) → execute (strategy) → complete with exclusion verification."""
+        try:
+            spec = UnlearnSpec.model_validate_json(json.dumps(claim.job_spec))
+        except ValidationError as e:
+            raise LetheError("unsupported", "unsupported spec", retryable=False) from e
+        strategy = self._strategies.get((spec.strategy.name, spec.strategy.version))
+        if strategy is None:
+            raise LetheError("unsupported", "strategy not installed on this worker", retryable=False)
+        ctx = self._ctx(claim, spec.checkpoint_prefix, {s.kind: s for s in spec.slots}, hb)
+        requested = parse_id_list(
+            ctx.read_input(spec.id_list.key, spec.id_list.checksum, MAX_IDLIST_BYTES, "repairs"), MAX_REQUEST_IDS
+        )
+        ds = spec.dataset.model_dump(mode="json")
+        cls = ctx.reader.classify(ds, ds.get("exclusion"), requested)
+        del requested  # sample IDs live only as long as needed (SEC-DATA-10)
+        proposal = strategy.plan(dict(claim.job_spec), ctx)
+        path = str(proposal["path_taken"])
+        slots = self._client.plan(
+            claim.job_id, claim.attempt, path, [str(a["kind"]) for a in proposal["artifacts"]], cls.counts()
+        )
+        ctx.adopt_slots(slots)
+        ctx.classification = cls
+        out = strategy.execute(dict(claim.job_spec), ctx)
+        return {
+            "attempt": claim.attempt,
+            "path_taken": out["path_taken"],
+            "metrics": out["metrics"],
+            "artifacts": out["artifacts"],
+            "exclusion_superset_verified": cls.superset_verified(),
+        }
+
+    def _execute_evaluate(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
+        try:
+            spec = EvaluateSpec.model_validate_json(json.dumps(claim.job_spec))
+        except ValidationError as e:
+            raise LetheError("unsupported", "unsupported spec", retryable=False) from e
+        ctx = self._ctx(claim, spec.checkpoint_prefix, {}, hb)
+        ds = spec.dataset.model_dump(mode="json")
+        retained = ctx.reader.read(ds, spec.candidate_exclusion.model_dump())
+        forgotten = ctx.reader.read_forgotten(ds, spec.id_list.model_dump())
+        base = ctx.read_input(spec.base_model.key, spec.base_model.checksum, MAX_MODEL_BYTES, "models")
+        cand = ctx.read_input(spec.candidate_model.key, spec.candidate_model.checksum, MAX_MODEL_BYTES, "models")
+        return {
+            "attempt": claim.attempt,
+            "path_taken": "evaluate",
+            "metrics": evaluate(base, cand, retained, forgotten, spec.seed),
+            "artifacts": [],
         }
 
     def _execute_strategy(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
@@ -188,17 +271,7 @@ class Runner:
         strategy = self._strategies.get((spec.strategy.name, spec.strategy.version))
         if strategy is None:
             raise LetheError("unsupported", "strategy not installed on this worker", retryable=False)
-        ctx = JobCtx(
-            root=self._cfg.artifact_root,
-            job_id=claim.job_id,
-            attempt=claim.attempt,
-            prefix=spec.checkpoint_prefix,
-            slots={s.kind: s for s in spec.slots},
-            resume=claim.checkpoint,
-            report=hb.report_checkpoint,
-            lost=hb.lost.is_set,
-            wait=hb.lost.wait,
-        )
+        ctx = self._ctx(claim, spec.checkpoint_prefix, {s.kind: s for s in spec.slots}, hb)
         out = strategy.execute(dict(claim.job_spec), ctx)
         return {
             "attempt": claim.attempt,

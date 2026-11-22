@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 from lethe_worker.checkpoint import read_verified, write_atomic
+from lethe_worker.datareader import Classification, DataReader, Rows
 from lethe_worker.errors import InvalidResultError
 from lethe_worker.models import Checkpoint, Slot
 from lethe_worker.uri import validate_key
 
 MAX_STATE_BYTES = 16 << 20
+_READ_PREFIXES = ("datasets", "models", "repairs")  # worker may read these (SEC-ART-06)
 _NAME = re.compile(r"^[a-z0-9_.-]{1,64}$")
 
 
@@ -35,10 +38,38 @@ class JobCtx:
         self._root, self._attempt, self._prefix = root, attempt, prefix
         self._slots, self._resume = dict(slots), resume
         self._report, self._lost, self._wait = report, lost, wait
+        self.reader = DataReader(self._read_any)  # the single dataset read path (SEC-DATA-01)
+        self.classification: Classification | None = None  # set by the runner for unlearn jobs
 
-    def read_input(self, key: str, checksum: str, max_bytes: int) -> bytes:
-        validate_key(key, "datasets")
+    def _read_any(self, key: str, checksum: str, max_bytes: int) -> bytes:
+        for p in _READ_PREFIXES:
+            try:
+                validate_key(key, p)
+            except InvalidResultError:
+                continue
+            return read_verified(self._root, key, checksum, max_bytes)  # checksum BEFORE parsing
+        raise InvalidResultError("artifact key outside readable prefixes")
+
+    def read_input(self, key: str, checksum: str, max_bytes: int, prefix: str = "datasets") -> bytes:
+        if prefix not in _READ_PREFIXES:
+            raise InvalidResultError("unreadable prefix")
+        validate_key(key, prefix)
         return read_verified(self._root, key, checksum, max_bytes)  # checksum BEFORE parsing
+
+    def read_dataset(self, ref: Mapping[str, Any]) -> Rows:
+        """Plugin-facing dataset read: kept rows only, exclusion list always applied."""
+        return self.reader.read(ref, ref.get("exclusion"))
+
+    def adopt_slots(self, slots: Sequence[Slot]) -> None:
+        """Adopt /plan slots, accepting only an identical replay after reclaim."""
+        incoming = {s.kind: s for s in slots}
+        if len(incoming) != len(slots):
+            raise InvalidResultError("duplicate output slot kind")
+        if self._slots:
+            if self._slots != incoming:
+                raise InvalidResultError("output slots changed")
+            return
+        self._slots = incoming
 
     def resume_state(self) -> bytes | None:
         if self._resume is None:

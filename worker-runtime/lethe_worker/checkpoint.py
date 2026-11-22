@@ -1,5 +1,4 @@
-"""Atomic artifact writer: tmp -> checksum -> atomic rename; checksum verified on every read
-(SEC-ART-10). Write-once keys (SEC-ART-05). Root-confined (SEC-ART-07)."""
+"""Atomic artifact writer: tmp -> checksum -> atomic rename; checksum verified on every read."""
 
 from __future__ import annotations
 
@@ -37,9 +36,12 @@ def write_atomic(root: Path, key: str, data: bytes) -> Written:
     """Write `data` at `root/key` exactly once."""
     target = _confine(root, key)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if target.exists():
-        raise InvalidResultError("artifact already exists")
     digest = hashlib.sha256(data).hexdigest()
+    if target.exists():
+        # A retry after a crash between write and /complete re-derives identical bytes
+        if hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+            return Written(target, digest, len(data))
+        raise InvalidResultError("artifact already exists")
     tmp = target.with_name(f".{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:

@@ -9,7 +9,7 @@ import httpx
 
 from lethe_worker.config import WorkerConfig
 from lethe_worker.errors import LetheError
-from lethe_worker.models import Claim
+from lethe_worker.models import Claim, PlanResponse, Slot
 
 _TIMEOUT = httpx.Timeout(connect=5.0, read=45.0, write=15.0, pool=5.0)
 
@@ -19,6 +19,13 @@ class StaleAttemptError(LetheError):
 
     def __init__(self) -> None:
         super().__init__("stale_attempt", "stale attempt", retryable=False)
+
+
+class PlanDeniedError(LetheError):
+    """409 plan_denied: the plan was infeasible or denied; the job is already ended server-side. Abandon it."""
+
+    def __init__(self) -> None:
+        super().__init__("plan_denied", "plan denied", retryable=False)
 
 
 class UnauthorizedError(LetheError):
@@ -60,6 +67,8 @@ class Client:
             raise UnauthorizedError
         if r.status_code == 409 and _code(r) == "stale_attempt":
             raise StaleAttemptError
+        if r.status_code == 409 and _code(r) == "plan_denied":
+            raise PlanDeniedError
         if r.status_code >= 300:
             raise ApiError(r.status_code, _code(r))
         return r
@@ -79,6 +88,16 @@ class Client:
 
     def register_strategies(self, manifests: list[dict[str, Any]]) -> None:
         self._post("/v1/worker/strategies", {"manifests": manifests})
+
+    def plan(self, job: UUID, attempt: int, path: str, kinds: list[str], counts: dict[str, int]) -> list[Slot]:
+        body: dict[str, Any] = {
+            "attempt": attempt,
+            "path_taken": path,
+            "artifacts": [{"kind": k} for k in kinds],
+            "counts": counts,
+        }
+        r = self._post(f"/v1/worker/jobs/{job}/plan", body)
+        return PlanResponse.model_validate_json(r.content).slots
 
     def complete(self, job: UUID, body: dict[str, Any]) -> None:
         self._post(f"/v1/worker/jobs/{job}/complete", body)

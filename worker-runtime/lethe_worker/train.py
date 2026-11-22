@@ -35,6 +35,11 @@ def _dataset(data: bytes) -> tuple[np.ndarray, np.ndarray]:
 def train(data: bytes, *, seed: int, max_iter: int) -> tuple[bytes, dict[str, float]]:
     """Fit a softmax/logistic model and return (model.safetensors bytes, metrics)."""
     x, y = _dataset(data)
+    return fit(x, y, seed=seed, max_iter=max_iter)
+
+
+def fit(x: np.ndarray, y: np.ndarray, *, seed: int, max_iter: int) -> tuple[bytes, dict[str, float]]:
+    """Fit on rows already produced by the DataReader (exclusion applied)."""
     clf = LogisticRegression(max_iter=max_iter, random_state=seed)
     clf.fit(x, y)
     acc = float(clf.score(x, y))

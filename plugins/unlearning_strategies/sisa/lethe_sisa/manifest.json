@@ -1,78 +1,251 @@
 {
   "name": "sisa",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "api_version": "v1",
   "min_hardware": "cpu",
   "exact_unlearning": true,
   "supported_metrics": [
-    "train_accuracy",
-    "n_samples",
+    "affected_shards",
+    "forgotten",
     "n_features",
+    "n_samples",
     "shards",
-    "shards_resumed"
+    "shards_resumed",
+    "train_accuracy",
+    "unaffected_shards_identical"
   ],
   "max_state_bytes": 16777216,
   "max_runtime_ms": 3600000,
   "job_spec_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "required": [
-      "kind",
-      "strategy",
-      "params",
-      "dataset",
-      "slots",
-      "checkpoint_prefix"
-    ],
-    "properties": {
-      "kind": {
-        "const": "train"
-      },
-      "strategy": {
+    "oneOf": [
+      {
         "type": "object",
-        "additionalProperties": false,
         "required": [
-          "name",
-          "version"
+          "kind",
+          "strategy",
+          "params",
+          "dataset",
+          "slots",
+          "checkpoint_prefix"
         ],
         "properties": {
-          "name": {
-            "const": "sisa"
+          "kind": {
+            "const": "train"
           },
-          "version": {
-            "const": "1.0.1"
+          "strategy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "version"
+            ],
+            "properties": {
+              "name": {
+                "const": "sisa"
+              },
+              "version": {
+                "const": "1.1.0"
+              }
+            }
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seed",
+              "max_iter",
+              "shards"
+            ],
+            "properties": {
+              "seed": {
+                "type": "integer"
+              },
+              "max_iter": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "shards": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 16
+              },
+              "shard_delay_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5000
+              }
+            }
+          },
+          "dataset": {
+            "type": "object",
+            "required": [
+              "key",
+              "checksum",
+              "size_bytes"
+            ],
+            "properties": {
+              "exclusion": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "checksum"
+                ]
+              }
+            }
           }
         }
       },
-      "params": {
+      {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "seed",
-          "max_iter",
-          "shards"
+          "kind",
+          "strategy",
+          "repair_id",
+          "model_id",
+          "dataset_version_id",
+          "dataset",
+          "base_model",
+          "id_list",
+          "candidate_dataset",
+          "slots",
+          "checkpoint_prefix"
         ],
         "properties": {
-          "seed": {
-            "type": "integer"
+          "kind": {
+            "const": "unlearn"
           },
-          "max_iter": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 1000
+          "strategy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "version"
+            ],
+            "properties": {
+              "name": {
+                "const": "sisa"
+              },
+              "version": {
+                "const": "1.1.0"
+              }
+            }
           },
-          "shards": {
-            "type": "integer",
-            "minimum": 2,
-            "maximum": 16
+          "repair_id": {
+            "type": "string",
+            "format": "uuid"
           },
-          "shard_delay_ms": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 5000
+          "model_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dataset_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dataset": {
+            "type": "object",
+            "required": [
+              "key",
+              "checksum",
+              "size_bytes"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "checksum": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "type": "integer"
+              },
+              "exclusion": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key",
+                  "checksum"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "checksum": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          },
+          "base_model": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "checksum"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "checksum": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "id_list": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "checksum"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "checksum": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "candidate_dataset": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "version_id",
+              "key"
+            ],
+            "properties": {
+              "version_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "key": {
+                "type": "string",
+                "maxLength": 512
+              }
+            }
+          },
+          "slots": {
+            "type": "array",
+            "maxItems": 16
+          },
+          "checkpoint_prefix": {
+            "type": "string",
+            "maxLength": 200
           }
         }
       }
-    }
+    ]
   }
 }
