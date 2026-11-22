@@ -204,7 +204,9 @@ func (a *app) plan(c *fiber.Ctx) error {
 			Kind string `json:"kind"`
 		} `json:"artifacts"`
 		Counts *struct {
-			Unknown, AlreadyForgotten, Forgotten *int
+			Unknown          *int `json:"unknown"`
+			AlreadyForgotten *int `json:"already_forgotten"`
+			Forgotten        *int `json:"forgotten"`
 		} `json:"counts"`
 	}
 	if _, err := decodeStrict(c, capWorker, &in); err != nil {
