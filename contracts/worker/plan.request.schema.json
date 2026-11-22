@@ -1,4 +1,3 @@
-{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["attempt", "path_taken", "artifacts"],
-  "properties": {"attempt": {"type": "integer", "minimum": 1}, "path_taken": {"type": "string", "pattern": "^[a-z_]{1,64}$"},
-    "artifacts": {"type": "array", "maxItems": 16, "items": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"type": "string", "maxLength": 32}}}},
-    "counts": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "properties": {"unknown": {"type": "integer", "minimum": 0}, "already_forgotten": {"type": "integer", "minimum": 0}, "forgotten": {"type": "integer", "minimum": 0}}} } }
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["slots"],
+  "properties": {"slots": {"type": "array", "maxItems": 16, "items": {"type": "object", "additionalProperties": false, "required": ["slot_id", "kind", "key"],
+    "properties": {"slot_id": {"type": "string", "format": "uuid"}, "kind": {"enum": ["model", "exclusion_list"]}, "key": {"type": "string", "maxLength": 512}}}}} }

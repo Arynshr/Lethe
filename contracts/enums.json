@@ -1,36 +1,172 @@
 {
   "version": "v1",
-  "roles": ["viewer", "operator", "admin"],
-  "job_status": ["queued", "running", "stale", "failed", "succeeded", "cancelled"],
-  "job_type": ["train", "unlearn", "evaluate", "drift_check"],
-  "backend_type": ["local", "remote"],
-  "hardware": ["cpu", "gpu"],
-  "guarantee": ["exact", "approximate"],
+  "roles": [
+    "viewer",
+    "operator",
+    "admin"
+  ],
+  "job_status": [
+    "queued",
+    "running",
+    "stale",
+    "failed",
+    "succeeded",
+    "cancelled"
+  ],
+  "job_type": [
+    "train",
+    "unlearn",
+    "evaluate",
+    "drift_check"
+  ],
+  "backend_type": [
+    "local",
+    "remote"
+  ],
+  "hardware": [
+    "cpu",
+    "gpu"
+  ],
+  "guarantee": [
+    "exact",
+    "approximate"
+  ],
   "errors": {
-    "invalid_credentials": {"http": 401, "retryable": false},
-    "unauthorized": {"http": 401, "retryable": false},
-    "forbidden": {"http": 403, "retryable": false},
-    "not_found": {"http": 404, "retryable": false},
-    "method_not_allowed": {"http": 405, "retryable": false},
-    "validation_failed": {"http": 400, "retryable": false},
-    "unsupported_media_type": {"http": 415, "retryable": false},
-    "payload_too_large": {"http": 413, "retryable": false},
-    "conflict": {"http": 409, "retryable": false},
-    "stale_attempt": {"http": 409, "retryable": false},
-    "base_moved": {"http": 409, "retryable": false},
-    "hardware_unavailable": {"http": 422, "retryable": false},
-    "rate_limited": {"http": 429, "retryable": true},
-    "admission_rejected": {"http": 429, "retryable": true},
-    "service_unavailable": {"http": 503, "retryable": true},
-    "internal": {"http": 500, "retryable": false},
-    "unsupported": {"http": 409, "retryable": false},
-    "artifact_corrupt": {"http": 409, "retryable": false},
-    "invalid_result": {"http": 409, "retryable": false},
-    "plan_denied": {"http": 409, "retryable": false},
-    "policy_indeterminate": {"http": 409, "retryable": false},
-    "max_runtime_exceeded": {"http": 409, "retryable": true}
+    "invalid_credentials": {
+      "http": 401,
+      "retryable": false
+    },
+    "unauthorized": {
+      "http": 401,
+      "retryable": false
+    },
+    "forbidden": {
+      "http": 403,
+      "retryable": false
+    },
+    "not_found": {
+      "http": 404,
+      "retryable": false
+    },
+    "method_not_allowed": {
+      "http": 405,
+      "retryable": false
+    },
+    "validation_failed": {
+      "http": 400,
+      "retryable": false
+    },
+    "unsupported_media_type": {
+      "http": 415,
+      "retryable": false
+    },
+    "payload_too_large": {
+      "http": 413,
+      "retryable": false
+    },
+    "conflict": {
+      "http": 409,
+      "retryable": false
+    },
+    "stale_attempt": {
+      "http": 409,
+      "retryable": false
+    },
+    "base_moved": {
+      "http": 409,
+      "retryable": false
+    },
+    "hardware_unavailable": {
+      "http": 422,
+      "retryable": false
+    },
+    "rate_limited": {
+      "http": 429,
+      "retryable": true
+    },
+    "admission_rejected": {
+      "http": 429,
+      "retryable": true
+    },
+    "service_unavailable": {
+      "http": 503,
+      "retryable": true
+    },
+    "internal": {
+      "http": 500,
+      "retryable": false
+    },
+    "unsupported": {
+      "http": 409,
+      "retryable": false
+    },
+    "artifact_corrupt": {
+      "http": 409,
+      "retryable": false
+    },
+    "invalid_result": {
+      "http": 409,
+      "retryable": false
+    },
+    "plan_denied": {
+      "http": 409,
+      "retryable": false
+    },
+    "policy_indeterminate": {
+      "http": 409,
+      "retryable": false
+    },
+    "max_runtime_exceeded": {
+      "http": 409,
+      "retryable": true
+    },
+    "no_eligible_strategy": {
+      "http": 422,
+      "retryable": false
+    },
+    "policy_denied": {
+      "http": 409,
+      "retryable": false
+    },
+    "forgotten_id_reintroduced": {
+      "http": 409,
+      "retryable": false
+    }
   },
-  "log_events": ["job.claimed", "job.completed", "job.failed", "job.stale", "job.retry_queued",
-    "job.max_runtime_exceeded", "worker.auth_rejected", "plan.denied", "repair.approved",
-    "repair.rejected", "artifact.corrupt", "policy.indeterminate", "admission.rejected"]
+  "log_events": [
+    "job.claimed",
+    "job.completed",
+    "job.failed",
+    "job.stale",
+    "job.retry_queued",
+    "job.max_runtime_exceeded",
+    "worker.auth_rejected",
+    "plan.denied",
+    "repair.approved",
+    "repair.rejected",
+    "artifact.corrupt",
+    "policy.indeterminate",
+    "admission.rejected",
+    "repair.created",
+    "repair.cancelled",
+    "repair.infeasible",
+    "repair.evaluated"
+  ],
+  "repair_type": [
+    "forget",
+    "rollback",
+    "drift"
+  ],
+  "repair_status": [
+    "pending",
+    "strategy_selected",
+    "running",
+    "evaluating",
+    "pending_approval",
+    "completed",
+    "rejected",
+    "cancelled",
+    "infeasible",
+    "failed"
+  ]
 }

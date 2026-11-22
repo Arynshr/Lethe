@@ -25,6 +25,8 @@ type Enums struct {
 	Backend   []string             `json:"backend_type"`
 	Hardware  []string             `json:"hardware"`
 	Guarantee []string             `json:"guarantee"`
+	RepairType   []string             `json:"repair_type"`
+	RepairStatus []string             `json:"repair_status"`
 	Errors    map[string]ErrorSpec `json:"errors"`
 	LogEvents []string             `json:"log_events"`
 }
