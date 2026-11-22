@@ -135,6 +135,14 @@ Runs Go vet, project static/security gates, Ruff, and strict Pyright checks.
 - Responsibility: every code author; security-sensitive changes must inspect static-gate failures rather than suppress them.
 - Does not format files or run tests.
 
+### `make format-check`
+
+Checks Go and Python formatting without rewriting the source tree. This is the formatting gate used by `make check` and CI; use `make fmt` explicitly when you want to apply formatting changes.
+
+### `make supply-chain-check`
+
+Rejects placeholder, floating, or non-SHA GitHub Action references and verifies that the required Go and Python lockfiles are present in their expected format.
+
 ### `make test`
 
 Runs Go tests with the race detector and no result cache, followed by the Python test suite.
@@ -169,12 +177,12 @@ Compiles all Go packages.
 
 ### `make check`
 
-Runs the standard local gate in this order: `fmt`, `lint`, `test`, `test-int`, and `build`.
+Runs the standard local gate: `supply-chain-check`, `format-check`, `lint`, `test`, `test-int`, and `build`.
 
 - Requires PostgreSQL from `make dev` because it includes `test-int`.
 - Scope: source formatting, static checks, unit/contract tests, integration tests, and Go build.
 - Responsibility: the change owner before handing work to review.
-- Mutating: `fmt` can rewrite source files.
+- Non-mutating: formatting differences fail instead of being rewritten.
 - It does not run `fuzz-smoke` or end-to-end demos.
 
 ## Runtime and demo commands
@@ -228,12 +236,12 @@ Runs the Phase 1 recovery scenario: kill one worker, reclaim its stale lease, re
 
 ### `make demo-phase2`
 
-Runs `scripts/demo_phase2.sh`, the target reserved for the Phase 2 exit demonstration. Its current implementation exercises the public training and SISA path; it does not yet prove the full forget, evaluation, approval, and promotion lifecycle.
+Runs the Phase 2 public-API exit path: ID-bearing SISA training, promotion by a separate principal, exact forget, platform evaluation, self-approval rejection, approval by a different admin, and atomic candidate promotion.
 
 - Requires the same runtime dependencies as `make demo` and a current Phase 2 schema.
 - Runs the scoped demo cleanup before starting.
 - Scope: full local runtime and persistent model/job state.
-- Responsibility: Phase 2 owners must extend this script when repair policy, evaluation, approval, and promotion behavior becomes part of the exit gate.
+- Responsibility: Phase 2 owners and maintainers changing repair policy, evaluation, approval, or promotion.
 
 ### `make test-e2e`
 
@@ -294,6 +302,6 @@ make down
 - `make check` does not start PostgreSQL. Run `make dev` first when integration tests report connection failures.
 - `make dev` does not migrate or start the API. Use `make migrate`, then run the desired server or demo command.
 - `make down` preserves the database; `make reset` deletes it.
-- `make fmt` and therefore `make check` can change files. Always review `git diff` afterward.
+- `make fmt` changes files; `make format-check` and `make check` do not.
 - `make test` is not the integration suite, and `make check` is not the end-to-end suite.
 - A `uv` cache permission error is a local tool-cache issue; it is unrelated to admission state and should not be fixed by deleting database records.

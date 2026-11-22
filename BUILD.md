@@ -102,8 +102,8 @@ make check-config  # validates config; prints non-secret settings only
 | `make test-int` | Integration tests (real Postgres, tag `integration`): grants, migrations up/down/up, claim race, fencing, HEAD race, API flows, canary secret | `.env`, Postgres running |
 | `make test-grants` | Grants + migration tests only | same |
 | `make fuzz-smoke` | Adversarial/abuse subset | — |
-| `make check` | `fmt lint test test-int build` — everything CI runs | all |
-| `make demo` / `make test-e2e` | Phase 0 exit demo (§7) | all + `curl`, `python3` |
+| `make check` | supply-chain pins, format check, lint, unit + integration tests, build | all |
+| `make demo` / `make test-e2e` | Phase 0 demo / all phase exit demos (§7) | all + `curl`, `python3` |
 
 Targeted runs:
 ```
