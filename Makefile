@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 COMPOSE := docker compose -f deploy/compose.dev.yml --env-file .env
-.PHONY: demo-fault setup dev down reset migrate test-grants psql check-config fmt lint test test-int test-e2e demo fuzz-smoke build check
+.PHONY: demo-clean demo-phase2 demo-fault setup dev down reset migrate test-grants psql check-config fmt lint test test-int test-e2e demo fuzz-smoke build check
 
 setup: ; @scripts/setup.sh
 dev: ; @$(COMPOSE) up -d --wait postgres
@@ -17,10 +17,12 @@ fmt: ; @gofmt -w control-plane compute-adapters && (cd worker-runtime && uv run 
 lint: ; @go vet ./... && scripts/static_gates.sh && (cd worker-runtime && uv run ruff check . && uv run pyright)
 test: ; @go test -race -count=1 ./... && (cd worker-runtime && uv run pytest -q)
 test-int: ; @scripts/test_int.sh ./...
-test-e2e: demo demo-fault
-demo-fault: ; @scripts/demo_fault.sh
+test-e2e: demo demo-fault demo-phase2
+demo-fault: ; @scripts/demo_cleanup.sh && scripts/demo_fault.sh
+demo-phase2: ; @scripts/demo_cleanup.sh && scripts/demo_phase2.sh
 fuzz-smoke: ; @go test -race -count=1 -run "Adversarial|Abuse" ./control-plane/internal/store ./control-plane/internal/workerapi ./control-plane/internal/api
 build: ; @go build ./...
 check: fmt lint test test-int build
 
-demo: ; @scripts/demo.sh
+demo-clean: ; @scripts/demo_cleanup.sh
+demo: ; @scripts/demo_cleanup.sh && scripts/demo.sh

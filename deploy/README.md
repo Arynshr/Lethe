@@ -12,3 +12,10 @@
 - **Login throttling and rate limiters are in-process** (single replica only).
 - **golang-migrate** takes a session advisory lock: run `migrate` over a direct connection, not a transaction-mode pooler.
 - **Fiber `ReadTimeout` is 120 s** (uploads); put a reverse proxy with header-read timeouts in front when hosted.
+
+## Phase 2 notes
+- **Grants (0003):** `lethe_app` has SELECT/INSERT on `repair_requests` and `drift_events`, column-limited UPDATE on `repair_requests`, no DELETE/TRUNCATE (proven by `TestRepair_AppRoleCannotDeleteOrTruncate`).
+- **Bucket lifecycle:** add expiry rules for `repairs/` (id_list artifacts hold sample IDs and stay sensitive) and `checkpoints/`. Orphaned `datasets/<id>/<candidate>/` links of failed repairs are harmless but should be pruned.
+- **Credential scopes:** workers write only `models/` and `checkpoints/`; the exclusion list of a candidate therefore lives under `models/`. The API writes `datasets/`, `repairs/`.
+- **Backup gap (unchanged, documented):** forgetting is logical. Source data, backups and object versions are not purged.
+- **Strategy upgrade:** a new worker image registers `sisa` 1.1.0 disabled; an admin enables it. Models trained by 1.0.0 cannot be unlearned; retrain with 1.1.0 and promote.

@@ -17,7 +17,9 @@ import (
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/config"
+	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/registry"
+	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/workerapi"
@@ -163,11 +165,13 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	}
 	sched := &scheduler.Pull{Limit: cfg.AdmissionLimit, MaxRuntime: cfg.MaxRuntimeMs, SeenWithin: 5 * time.Minute}
 	agg := audit.NewAggregator(time.Minute, time.Now)
+	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New}
 	deps := api.Deps{Cfg: cfg, DB: db, Log: log, Contracts: enums, Now: time.Now, Agg: agg,
-		Auth: &auth.Service{Tokens: tok, Hasher: h, Throttle: auth.NewThrottle(time.Now), DB: db},
-		Reg:  &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1024},
+		Auth:   &auth.Service{Tokens: tok, Hasher: h, Throttle: auth.NewThrottle(time.Now), DB: db},
+		Reg:    &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1024, JobEnded: rs.OnJobEnded},
+		Repair: rs,
 		Worker: &workerapi.Service{DB: db, Sched: sched, Agg: agg, Log: log, Poll: 500 * time.Millisecond, MaxWait: 30 * time.Second,
-			Sleep: sleepCtx, NewID: uuid.New}}
+			Sleep: sleepCtx, NewID: uuid.New, Repairs: rs}}
 	app, routes, err := api.New(deps)
 	if err == nil {
 		err = api.Verify(app, routes)
@@ -176,7 +180,7 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		log.Error("boot.refused", "code", "internal", "reason", "route registry")
 		return 1
 	}
-	sweeper := &scheduler.Sweeper{DB: db, Now: time.Now, StaleAfter: cfg.StaleAfter, Log: log}
+	sweeper := &scheduler.Sweeper{DB: db, Now: time.Now, StaleAfter: cfg.StaleAfter, Log: log, OnFailed: rs.OnJobEnded}
 	swDone := make(chan struct{})
 	go func() { defer close(swDone); sweeper.Run(ctx, cfg.SweepInterval) }()
 	errc := make(chan error, 1)
