@@ -60,6 +60,7 @@ type Service struct {
 	MaxWait time.Duration
 	Sleep   func(context.Context, time.Duration) // injected; tests never sleep
 	NewID   func() uuid.UUID
+	Repairs RepairHooks // nil only in tests that never run repair jobs
 }
 
 // Caps are reported capability hints; they steer routing, never grant access (SEC-WRK-03).
@@ -145,6 +146,8 @@ type CompleteInput struct {
 	Metrics    map[string]float64
 	PathTaken  string
 	Checkpoint *struct{ Key, Checksum string }
+	// ExclusionVerified is the worker's typed assertion that the new exclusion list is a superset of the parent's.
+	ExclusionVerified bool
 }
 
 // Validate checks shape, caps and finiteness (SEC-WRK-05). It touches no state.
@@ -192,6 +195,16 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 		} else {
 			invalid = checkSlots(jtype, spec, in)
 		}
+		repairJob := jtype == "unlearn" || jtype == "evaluate"
+		if invalid == "" && repairJob {
+			if s.Repairs == nil {
+				invalid = "no_repair_hooks"
+			} else if reason, err := s.Repairs.OnValidate(ctx, q, completedOf(job, jtype, raw, spec, in)); err != nil {
+				return err
+			} else {
+				invalid = reason
+			}
+		}
 		actor := audit.Entry{ResourceType: "job", ResourceID: &job}
 		if invalid != "" {
 			code, msg := "invalid_result", "result violated the job contract"
@@ -199,7 +212,13 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 				return err
 			}
 			actor.Action, actor.Meta = audit.InvalidResult, map[string]any{"attempt": f.Attempt, "reason": invalid}
-			return audit.Write(ctx, q, actor)
+			if err := audit.Write(ctx, q, actor); err != nil {
+				return err
+			}
+			if s.Repairs != nil && repairJob { // a repair never outlives its failed job
+				return s.Repairs.OnJobEnded(ctx, q, job, "invalid_result")
+			}
+			return nil
 		}
 		res, _ := json.Marshal(map[string]any{"path_taken": in.PathTaken, "artifact_count": len(in.Artifacts)})
 		if err := store.Transition(ctx, q, job, queue.Running, queue.Succeeded, &f, store.Patch{Result: res}); err != nil {
@@ -225,6 +244,11 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 				return err
 			}
 		}
+		if repairJob {
+			if err := s.Repairs.OnCompleted(ctx, q, completedOf(job, jtype, raw, spec, in)); err != nil {
+				return err
+			}
+		}
 		actor.Action, actor.Meta = audit.JobComplete, map[string]any{"attempt": f.Attempt, "artifacts": len(in.Artifacts)}
 		return audit.Write(ctx, q, actor)
 	})
@@ -240,6 +264,20 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 	}
 	s.Log.Info("job.completed", "worker_id", w.ID, "job_id", job, "attempt", in.Attempt)
 	return nil
+}
+
+// completedOf binds each reported artifact to its server-allocated slot (kind + key); the worker only supplies checksums.
+func completedOf(job uuid.UUID, jtype string, raw []byte, spec queue.Spec, in CompleteInput) Completed {
+	bySlot := map[uuid.UUID]queue.Slot{}
+	for _, sl := range spec.Slots {
+		bySlot[sl.SlotID] = sl
+	}
+	arts := map[string]ArtifactOut{}
+	for _, a := range in.Artifacts {
+		sl := bySlot[a.SlotID]
+		arts[sl.Kind] = ArtifactOut{Key: sl.Key, Checksum: a.Checksum, SizeBytes: a.SizeBytes}
+	}
+	return Completed{Job: job, Type: jtype, Spec: raw, Path: in.PathTaken, ExclusionVerified: in.ExclusionVerified, Artifacts: arts, Metrics: in.Metrics}
 }
 
 // checkSlots requires exactly the allocated slots, once each, with kinds allowed for the job type.
@@ -298,8 +336,14 @@ func (s *Service) Fail(ctx context.Context, w store.Worker, job uuid.UUID, attem
 		if err := store.Transition(ctx, q, job, queue.Running, queue.Failed, &f, store.Patch{ErrorCode: &code, ErrorMsg: &m}); err != nil {
 			return err
 		}
-		return audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &job,
-			Meta: map[string]any{"attempt": attempt, "code": code}})
+		if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &job,
+			Meta: map[string]any{"attempt": attempt, "code": code}}); err != nil {
+			return err
+		}
+		if s.Repairs != nil {
+			return s.Repairs.OnJobEnded(ctx, q, job, code)
+		}
+		return nil
 	})
 	if errors.Is(err, store.ErrStale) {
 		return s.stale(ctx, w, job, f)

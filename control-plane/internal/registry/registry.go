@@ -43,9 +43,14 @@ type Service struct {
 	MaxUpload      int64
 	MinUpRate      int64
 	DefaultMaxIter int
+	// JobEnded runs in the same transaction when a job is cancelled, so its repair never outlives it.
+	JobEnded func(ctx context.Context, q store.Q, job uuid.UUID, code string) error
 }
 
 var roleRank = map[string]int{"viewer": 1, "operator": 2, "admin": 3}
+
+// AtLeast reports whether the principal's role is at least `role`.
+func (a Actor) AtLeast(role string) bool { return a.atLeast(role) }
 
 func (a Actor) atLeast(role string) bool {
 	return roleRank[a.Role] >= roleRank[role] && roleRank[role] > 0
@@ -423,6 +428,11 @@ func (s *Service) CancelJob(ctx context.Context, a Actor, id uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		if s.JobEnded != nil {
+			if err := s.JobEnded(ctx, q, id, "cancelled"); err != nil {
+				return err
+			}
+		}
 		return s.audit(ctx, q, a, audit.JobCancel, "job", id, map[string]any{"from": string(from)})
 	})
 }
@@ -438,4 +448,32 @@ func (s *Service) ListModelVersions(ctx context.Context, model uuid.UUID) ([]sto
 		return nil, err
 	}
 	return store.ListModelVersions(ctx, s.DB.Pool(), model)
+}
+
+// PromoteModelVersion (admin) makes a trained `ready` version current. The promoter must differ from the user who
+// submitted the training job (lethe.md §17.1). Repair candidates are promoted only through approval (SEC-DATA-07).
+func (s *Service) PromoteModelVersion(ctx context.Context, a Actor, id uuid.UUID) error {
+	if !a.atLeast("admin") {
+		return ErrForbidden
+	}
+	return s.DB.Tx(ctx, func(q store.Q) error {
+		v, err := store.GetModelVersionFull(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if _, err := store.LockModelCurrent(ctx, q, v.ModelID); err != nil {
+			return err
+		}
+		creator, err := store.ModelVersionCreator(ctx, q, id)
+		if err != nil {
+			return store.ErrConflict // no provenance → fail closed
+		}
+		if creator == a.ID {
+			return ErrForbidden
+		}
+		if err := store.PromoteModelVersion(ctx, q, v.ModelID, id, "ready"); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, audit.ModelPromote, "model_version", id, nil)
+	})
 }
