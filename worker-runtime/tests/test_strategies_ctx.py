@@ -120,3 +120,23 @@ def test_output_goes_only_to_the_server_allocated_slot(tmp_path: Path) -> None:
     assert art["checksum"] == hashlib.sha256(b"weights").hexdigest() and art["size_bytes"] == 7
     with pytest.raises(InvalidResultError):
         ctx.write_output("strategy_state", b"x")
+
+
+def test_plan_slot_replay_must_be_identical(tmp_path: Path) -> None:
+    job = uuid4()
+    slot = Slot(slot_id=uuid4(), kind="model", key=f"models/{uuid4()}/{uuid4()}/model.safetensors")
+    ctx = JobCtx(
+        root=tmp_path,
+        job_id=job,
+        attempt=2,
+        prefix=f"checkpoints/{job}",
+        slots={"model": slot},
+        resume=None,
+        report=lambda _k, _c: None,
+        lost=lambda: False,
+        wait=lambda _s: False,
+    )
+    ctx.adopt_slots([slot])
+    changed = Slot(slot_id=uuid4(), kind="model", key=f"models/{uuid4()}/{uuid4()}/model.safetensors")
+    with pytest.raises(InvalidResultError):
+        ctx.adopt_slots([changed])

@@ -232,6 +232,24 @@ def test_claim_204_is_none_and_token_not_in_repr() -> None:
     assert "lw_" not in repr(cfg(Path("/x")))
 
 
+def test_plan_response_is_strictly_typed() -> None:
+    slot_id = uuid4()
+
+    def valid(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"slots": [{"slot_id": str(slot_id), "kind": "model", "key": "models/a/model.safetensors"}]},
+        )
+
+    assert _client(valid).plan(uuid4(), 1, "sisa_unlearn", ["model"], {"forgotten": 1})[0].slot_id == slot_id
+
+    def extra(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"slots": [], "unexpected": True})
+
+    with pytest.raises(ValueError):
+        _client(extra).plan(uuid4(), 1, "sisa_unlearn", ["model"], {"forgotten": 1})
+
+
 def test_heartbeat_thread_stops_cleanly(tmp_path: Path) -> None:
     claim, _ = make_claim(tmp_path, dataset())
     fc = FakeClient(claim)
