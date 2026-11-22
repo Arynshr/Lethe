@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -36,10 +38,22 @@ class FakeCtx:
         self.dataset, self.resume, self.stop_after = dataset, resume, stop_after
         self.checkpoints: list[bytes] = []
         self.output: bytes | None = None
+        self.outputs: dict[str, bytes] = {}
+        self.models: dict[str, bytes] = {}
+        self.excluded: np.ndarray | None = None
+        self.classification: SimpleNamespace | None = None
 
-    def read_input(self, key: str, checksum: str, max_bytes: int) -> bytes:  # noqa: ARG002
-        assert hashlib.sha256(self.dataset).hexdigest() == checksum
-        return self.dataset
+    def read_input(self, key: str, checksum: str, max_bytes: int, prefix: str = "datasets") -> bytes:
+        blob = self.models.get(key, self.dataset)
+        assert hashlib.sha256(blob).hexdigest() == checksum
+        return blob
+
+    def read_dataset(self, ref: dict[str, object]) -> SimpleNamespace:
+        t = load(self.dataset)
+        x, y = t["X"], t["y"]
+        keep = np.ones(len(x), dtype=bool) if self.excluded is None else ~np.isin(np.arange(len(x)), self.excluded)
+        pos = np.flatnonzero(keep)
+        return SimpleNamespace(x=x[pos], y=y[pos], pos=pos, n_original=len(x))
 
     def resume_state(self) -> bytes | None:
         return self.resume
@@ -47,17 +61,19 @@ class FakeCtx:
     def check(self) -> None:
         return None
 
-    def checkpoint(self, name: str, data: bytes) -> None:  # noqa: ARG002
+    def checkpoint(self, name: str, data: bytes) -> None:
         self.checkpoints.append(data)
         if self.stop_after is not None and len(self.checkpoints) == self.stop_after:
             raise _Stop
 
-    def sleep_ms(self, ms: int) -> None:  # noqa: ARG002
+    def sleep_ms(self, ms: int) -> None:
         return None
 
     def write_output(self, kind: str, data: bytes) -> dict[str, object]:
-        assert kind == "model"
-        self.output = data
+        assert kind in ("model", "exclusion_list")
+        self.outputs[kind] = data
+        if kind == "model":
+            self.output = data
         return {"slot_id": "s", "checksum": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}
 
 
@@ -159,3 +175,84 @@ def test_manifest_matches_the_server_contract() -> None:
                       "max_state_bytes", "max_runtime_ms", "job_spec_schema"}
     assert m["exact_unlearning"] is True and m["min_hardware"] == "cpu"
     assert load(save({"a": np.zeros(1, np.float32)}))  # safetensors available in this env
+
+
+def _unlearn_fixture(forget: list[int]) -> tuple[bytes, FakeCtx, dict[str, object], bytes]:
+    data = _dataset_bytes()
+    train_ctx = FakeCtx(data)
+    Sisa().execute(_spec(data), train_ctx)
+    base = train_ctx.output
+    assert base is not None
+    ctx = FakeCtx(data)
+    ctx.models["models/base"] = base
+    ctx.classification = SimpleNamespace(
+        forgotten_pos=np.array(sorted(forget), dtype=np.int64),
+        forgotten=len(forget),
+        exclusion_json=lambda: json.dumps({"version": 1, "ids": [str(i) for i in sorted(forget)]}).encode(),
+    )
+    spec = {"kind": "unlearn", "dataset": {"key": "datasets/x", "checksum": hashlib.sha256(data).hexdigest()},
+            "base_model": {"key": "models/base", "checksum": hashlib.sha256(base).hexdigest()}}
+    return data, ctx, spec, base
+
+
+def test_trained_model_carries_the_metadata_unlearning_needs() -> None:
+    from lethe_sisa.strategy import read_metadata
+
+    _, _, _, base = _unlearn_fixture([0])
+    assert read_metadata(base) == {"seed": "3", "max_iter": "100", "n_original": "120"}
+
+
+def test_repair_unlearn_is_exact_and_leaves_unaffected_shards_bit_identical() -> None:
+    from lethe_sisa.strategy import shard_of
+
+    forget = [3, 50]
+    data, ctx, spec, base = _unlearn_fixture(forget)
+    out = Sisa().execute(spec, ctx)
+    assert out["path_taken"] == "sisa_unlearn"
+    assert set(ctx.outputs) == {"model", "exclusion_list"}
+    so = shard_of(120, 4, 3)
+    affected = sorted({int(so[i]) for i in forget})
+    assert out["metrics"]["affected_shards"] == float(len(affected))
+    old, new = load(base), load(ctx.outputs["model"])
+    for i in range(4):
+        same = np.array_equal(old["coef"][i], new["coef"][i])
+        assert same == (i not in affected)
+    # exactness: affected shards equal a fresh retrain on exclusion-filtered data
+    t = load(data)
+    keep = np.ones(120, dtype=bool)
+    keep[forget] = False
+    for i in affected:
+        idx = np.flatnonzero((so == i) & keep)
+        c, b = fit_shard(t["X"], t["y"], idx, seed=3 + i, max_iter=100, classes=np.unique(t["y"]))
+        assert np.array_equal(new["coef"][i], c) and np.array_equal(new["intercept"][i], b)
+
+
+def test_repair_unlearn_second_round_only_touches_new_shards() -> None:
+    data, ctx, spec, base = _unlearn_fixture([3])
+    Sisa().execute(spec, ctx)
+    ctx2 = FakeCtx(data)
+    ctx2.excluded = np.array([3])
+    ctx2.models["models/base"] = ctx.outputs["model"]
+    ctx2.classification = SimpleNamespace(forgotten_pos=np.array([77]), forgotten=1, exclusion_json=lambda: b"{}")
+    spec2 = {**spec, "base_model": {"key": "models/base", "checksum": hashlib.sha256(ctx.outputs["model"]).hexdigest()}}
+    out = Sisa().execute(spec2, ctx2)
+    assert out["metrics"]["affected_shards"] == 1.0
+
+
+def test_repair_unlearn_rejects_models_without_metadata() -> None:
+    data = _dataset_bytes()
+    x, y = _blobs()
+    c, b = fit_shard(x, y, np.r_[0:30, 60:90], seed=0, max_iter=50, classes=np.unique(y))
+    bare = pack_state([c, c], [b, b], np.unique(y))  # no metadata (a Phase 1 model)
+    ctx = FakeCtx(data)
+    ctx.models["models/base"] = bare
+    ctx.classification = SimpleNamespace(forgotten_pos=np.array([1]), forgotten=1, exclusion_json=lambda: b"{}")
+    spec = {"kind": "unlearn", "dataset": {"key": "d", "checksum": hashlib.sha256(data).hexdigest()},
+            "base_model": {"key": "models/base", "checksum": hashlib.sha256(bare).hexdigest()}}
+    with pytest.raises(StrategyInputError):
+        Sisa().execute(spec, ctx)
+
+
+def test_plan_proposes_the_exact_path_for_unlearn() -> None:
+    p = Sisa().plan({"kind": "unlearn"}, None)
+    assert p["path_taken"] == "sisa_unlearn" and [a["kind"] for a in p["artifacts"]] == ["model", "exclusion_list"]

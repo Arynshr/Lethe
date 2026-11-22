@@ -2,14 +2,15 @@
 
 Exactness (lethe.md §7.5): forgetting retrains every shard containing a forgotten sample from scratch on
 exclusion-filtered data; unaffected shards stay bit-identical. Phase 1 ships sharded training with per-shard
-checkpoints (resume after a crash) and the exact `unlearn` primitive; Phase 2 wires it into repair jobs.
+checkpoints (resume after a crash) and the exact `unlearn` primitive; Phase 2 (1.1.0) wires it into repair jobs: kept rows come from ctx.read_dataset
+(DataReader, exclusion always applied) with their ORIGINAL positions, so shard membership never changes.
 """
 
 from __future__ import annotations
 
 import json
 from importlib import resources
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from safetensors.numpy import load, save
@@ -29,7 +30,7 @@ def load_dataset(data: bytes) -> tuple[np.ndarray, np.ndarray]:
     """Parse after the checksum was verified by ctx; reject anything outside the declared shape/dtype."""
     try:
         t = load(data)
-    except Exception as e:  # noqa: BLE001 - parser errors are untrusted-input failures
+    except Exception as e:
         raise StrategyInputError("dataset is not valid safetensors") from e
     if set(t) != {"X", "y"}:
         raise StrategyInputError("dataset needs tensors X and y")
@@ -66,14 +67,54 @@ def fit_shard(
     )
 
 
-def pack_state(coefs: list[np.ndarray], intercepts: list[np.ndarray], classes: np.ndarray) -> bytes:
-    return save(
+def pack_state(
+    coefs: list[np.ndarray], intercepts: list[np.ndarray], classes: np.ndarray, meta: dict[str, str] | None = None
+) -> bytes:
+    data = save(
         {
             "coef": np.ascontiguousarray(np.stack(coefs), dtype=np.float32),
             "intercept": np.ascontiguousarray(np.stack(intercepts), dtype=np.float32),
             "classes": np.ascontiguousarray(classes, dtype=np.int64),
-        }
+        },
+        metadata=meta,
     )
+    header_size = int.from_bytes(data[:8], "little")
+    header: object = json.loads(data[8 : 8 + header_size])
+    if not isinstance(header, dict):
+        raise StrategyInputError("model header invalid")
+    encoded = json.dumps(header, sort_keys=True, separators=(",", ":")).encode()
+    padded_size = (len(encoded) + 7) & ~7
+    return padded_size.to_bytes(8, "little") + encoded.ljust(padded_size, b" ") + data[8 + header_size :]
+
+
+def read_metadata(data: bytes) -> dict[str, str]:
+    """Bounded parse of the safetensors header metadata (seed, max_iter, n_original travel with the model)."""
+    if len(data) < 8:
+        raise StrategyInputError("model too short")
+    n = int.from_bytes(data[:8], "little")
+    if n > 1 << 20 or 8 + n > len(data):
+        raise StrategyInputError("model header invalid")
+    try:
+        header: object = json.loads(data[8 : 8 + n])
+    except ValueError as e:
+        raise StrategyInputError("model header invalid") from e
+    if not isinstance(header, dict):
+        raise StrategyInputError("model header invalid")
+    md: object = cast(dict[object, object], header).get("__metadata__", {})
+    if not isinstance(md, dict):
+        raise StrategyInputError("model metadata invalid")
+    metadata = cast(dict[object, object], md)
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in metadata.items()):
+        raise StrategyInputError("model metadata invalid")
+    return cast(dict[str, str], metadata)
+
+
+def shard_of(n: int, k: int, seed: int) -> np.ndarray:
+    """Shard id of every ORIGINAL row position."""
+    out = np.empty(n, dtype=np.int64)
+    for i, idx in enumerate(shard_indices(n, k, seed)):
+        out[idx] = i
+    return out
 
 
 def unpack_state(
@@ -82,7 +123,7 @@ def unpack_state(
     """Parse a checkpoint (checksum already verified); bounds-check everything before use."""
     try:
         t = load(data)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         raise StrategyInputError("checkpoint is not valid safetensors") from e
     if set(t) != {"coef", "intercept", "classes"}:
         raise StrategyInputError("checkpoint tensors invalid")
@@ -141,16 +182,23 @@ class Sisa:
         meta: dict[str, Any] = json.loads(raw)
         return meta
 
-    def plan(self, spec: dict[str, Any], ctx: Any) -> dict[str, Any]:  # noqa: ARG002
+    def plan(self, spec: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        if spec.get("kind") == "unlearn":
+            return {"path_taken": "sisa_unlearn", "artifacts": [{"kind": "model"}, {"kind": "exclusion_list"}]}
         return {"path_taken": "sisa_train", "artifacts": [{"kind": "model"}]}
 
     def execute(self, spec: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        if spec.get("kind") == "unlearn":
+            return self._unlearn(spec, ctx)
         params, ds = spec["params"], spec["dataset"]
         k, seed, max_iter = int(params["shards"]), int(params["seed"]), int(params["max_iter"])
         delay_ms = int(params.get("shard_delay_ms", 0))
-        x, y = load_dataset(ctx.read_input(ds["key"], ds["checksum"], MAX_INPUT_BYTES))
+        rows = ctx.read_dataset(ds)  # DataReader: kept rows + original positions
+        x, y = rows.x, rows.y
+        so = shard_of(rows.n_original, k, seed)
+        local = [np.flatnonzero(so[rows.pos] == i) for i in range(k)]
         classes = np.unique(y)
-        shards = shard_indices(len(x), k, seed)
+        meta = {"seed": str(seed), "max_iter": str(max_iter), "n_original": str(rows.n_original)}
         coefs: list[np.ndarray] = []
         intercepts: list[np.ndarray] = []
         prev: bytes | None = ctx.resume_state()
@@ -159,13 +207,13 @@ class Sisa:
         resumed = len(coefs)
         for i in range(resumed, k):
             ctx.check()
-            c, b = fit_shard(x, y, shards[i], seed=seed + i, max_iter=max_iter, classes=classes)
+            c, b = fit_shard(x, y, local[i], seed=seed + i, max_iter=max_iter, classes=classes)
             coefs.append(c)
             intercepts.append(b)
             ctx.checkpoint(f"shard{i}.safetensors", pack_state(coefs, intercepts, classes))
             if delay_ms:
                 ctx.sleep_ms(delay_ms)
-        art = ctx.write_output("model", pack_state(coefs, intercepts, classes))
+        art = ctx.write_output("model", pack_state(coefs, intercepts, classes, meta))
         acc = float(np.mean(predict(coefs, intercepts, classes, x) == y))
         return {
             "path_taken": "sisa_train",
@@ -176,5 +224,54 @@ class Sisa:
                 "n_features": float(x.shape[1]),
                 "shards": float(k),
                 "shards_resumed": float(resumed),
+            },
+        }
+
+    def _unlearn(self, spec: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        """Exact path: retrain, from scratch on filtered data, only shards that contain a NEWLY forgotten row."""
+        cls = ctx.classification
+        if cls is None:
+            raise StrategyInputError("unlearn requires the platform classification")
+        ref = spec["base_model"]
+        base = ctx.read_input(ref["key"], ref["checksum"], MAX_INPUT_BYTES, "models")
+        try:
+            meta = read_metadata(base)
+            seed, max_iter, n0 = int(meta["seed"]), int(meta["max_iter"]), int(meta["n_original"])
+            t = load(base)
+        except (KeyError, ValueError) as e:
+            raise StrategyInputError("base model lacks SISA metadata (train it with strategy 1.1.0)") from e
+        if set(t) != {"coef", "intercept", "classes"} or t["coef"].ndim != 3 or t["coef"].dtype != np.float32:
+            raise StrategyInputError("base model tensors invalid")
+        coef, icpt, classes = t["coef"], t["intercept"], t["classes"]
+        k = coef.shape[0]
+        rows = ctx.read_dataset(spec["dataset"])  # excludes previously forgotten rows
+        if rows.n_original != n0:
+            raise StrategyInputError("dataset does not match the model's training data")
+        keep = ~np.isin(rows.pos, cls.forgotten_pos)
+        so = shard_of(n0, k, seed)
+        affected = sorted({int(v) for v in so[cls.forgotten_pos]})
+        coefs = [coef[i] for i in range(k)]
+        intercepts = [icpt[i] for i in range(k)]
+        for i in affected:
+            ctx.check()
+            idx = np.flatnonzero((so[rows.pos] == i) & keep)
+            coefs[i], intercepts[i] = fit_shard(rows.x, rows.y, idx, seed=seed + i, max_iter=max_iter, classes=classes)
+        identical = all(
+            np.array_equal(coefs[i], coef[i]) and np.array_equal(intercepts[i], icpt[i]) for i in range(k) if i not in affected
+        )
+        if not identical:
+            raise StrategyInputError("unaffected shard changed")
+        model = ctx.write_output("model", pack_state(coefs, intercepts, classes, meta))
+        excl = ctx.write_output("exclusion_list", cls.exclusion_json())
+        acc = float(np.mean(predict(coefs, intercepts, classes, rows.x[keep]) == rows.y[keep]))
+        return {
+            "path_taken": "sisa_unlearn",
+            "artifacts": [model, excl],
+            "metrics": {
+                "train_accuracy": acc,
+                "shards": float(k),
+                "affected_shards": float(len(affected)),
+                "unaffected_shards_identical": 1.0,
+                "forgotten": float(cls.forgotten),
             },
         }
