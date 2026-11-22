@@ -11,6 +11,7 @@ chk 'SELECT \*' '*.sql' control-plane/migrations
 chk '[Ee]rased|[Cc]ompliant' '*.go' control-plane/internal
 # status writes only via store.Transition; no string-built or SELECT * SQL (SEC-DB-05, SEC-API-05, SEC-DB-07)
 if grep -rnE --include='*.go' 'UPDATE jobs SET status' control-plane | grep -v '_test\.go' | grep -v 'internal/store/jobs.go'; then echo "GATE FAIL: raw SET status"; fail=1; fi
+if grep -rnE --include='*.go' 'UPDATE repair_requests SET status' control-plane | grep -v '_test\.go' | grep -v 'internal/store/repair.go'; then echo "GATE FAIL: raw repair SET status"; fail=1; fi
 chk 'fmt\.Sprintf\(.*(SELECT|INSERT|UPDATE|DELETE) ' '*.go' control-plane
 chk 'SELECT \*' '*.go' control-plane
 chk 'localStorage|dangerouslySetInnerHTML|innerHTML' '*.ts' frontend

@@ -3,24 +3,19 @@
 # project → dataset → train → queued→running→succeeded; checksum verified; no storage URIs; auth rejections.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/demo_processes.sh
 [ -f .env ] && { set -a; . ./.env; set +a; }
 : "${DATABASE_URL:?}" "${MIGRATOR_DATABASE_URL:?}" "${JWT_SIGNING_KEY:?}" "${LETHE_BOOTSTRAP_ADMIN_PASSWORD:?}" "${LETHE_JWT_AUDIENCE:?}"
 PORT="${LETHE_DEMO_PORT:-18080}"; API="http://127.0.0.1:$PORT"
-W="$(mktemp -d)"; export LETHE_ARTIFACT_DIR="$W/artifacts" LETHE_LISTEN_ADDR="127.0.0.1:$PORT" LETHE_ADMISSION_LIMIT=1
-COMPOSE=(docker compose -f deploy/compose.dev.yml --env-file .env)
-DEMO_DB="lethe_demo_$(openssl rand -hex 6)"
-[[ "$DEMO_DB" =~ ^lethe_demo_[0-9a-f]{12}$ ]] || { echo "DEMO FAIL: invalid temporary database name" >&2; exit 1; }
-PIDS=()
-cleanup() {
-  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
-  "${COMPOSE[@]}" exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
-    -c "DROP DATABASE IF EXISTS \"$DEMO_DB\" WITH (FORCE)" >/dev/null 2>&1 || true
-  rm -rf "$W"
-}
+demo_process_begin demo
+W=$DEMO_RUN_WORKDIR; export LETHE_ARTIFACT_DIR="$W/artifacts" LETHE_LISTEN_ADDR="127.0.0.1:$PORT" LETHE_ADMISSION_LIMIT=1
+cleanup() { demo_process_stop_current; }
 trap cleanup EXIT
 fail() { echo "DEMO FAIL: $*" >&2; exit 1; }
 ok() { echo "ok  - $*"; }
 py() { python3 -c "import sys,json; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
+SISA_VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
+  plugins/unlearning_strategies/sisa/lethe_sisa/manifest.json)
 http() { # method path token [json|@octet-file] [extra curl args...] → sets CODE and BODY
   local m=$1 p=$2 t=${3:-} d=${4:-}; shift $(( $# > 4 ? 4 : $# ))
   local args=(-s -o "$W/body" -w '%{http_code}' -X "$m" "$API$p")
@@ -31,20 +26,10 @@ http() { # method path token [json|@octet-file] [extra curl args...] → sets CO
 }
 expect() { [ "$CODE" = "$1" ] || fail "$2: got $CODE want $1 ($BODY)"; ok "$2 → $CODE"; }
 
-"${COMPOSE[@]}" exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
-  -c "CREATE DATABASE \"$DEMO_DB\"" >/dev/null
-"${COMPOSE[@]}" exec -T postgres psql -U postgres -d "$DEMO_DB" -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT CREATE, USAGE ON SCHEMA public TO lethe_migrator;
-GRANT USAGE ON SCHEMA public TO lethe_app;
-SQL
-DATABASE_URL="postgres://lethe_app:$LETHE_APP_DB_PASSWORD@127.0.0.1:5432/$DEMO_DB?sslmode=disable"
-MIGRATOR_DATABASE_URL="postgres://lethe_migrator:$LETHE_MIGRATOR_DB_PASSWORD@127.0.0.1:5432/$DEMO_DB?sslmode=disable"
-
 BIN="${LETHE_SERVER_BIN:-}"; if [ -z "$BIN" ]; then go build -o "$W/server" ./control-plane/cmd/server; BIN="$W/server"; fi
 MIGRATOR_DATABASE_URL="$MIGRATOR_DATABASE_URL" "$BIN" migrate >/dev/null
 LETHE_BOOTSTRAP_ADMIN_EMAIL="${LETHE_BOOTSTRAP_ADMIN_EMAIL:-admin@lethe.local}" "$BIN" bootstrap-admin >/dev/null || [ $? -eq 3 ] || fail "bootstrap-admin"
-"$BIN" serve >"$W/server.log" 2>&1 & PIDS+=($!)
+setsid "$BIN" serve >"$W/server.log" 2>&1 & demo_process_track "$!" server
 for _ in $(seq 1 50); do curl -sf "$API/readyz" >/dev/null && break; sleep 0.2; done
 http GET /readyz; expect 200 "readyz"
 
@@ -86,9 +71,10 @@ http POST /v1/experiments "$OP" "$EXP"; expect 429 "admission limit (dev=1) → 
 http GET "/v1/jobs/$JOB" "$OP"; [ "$(echo "$BODY" | py "d['status']")" = queued ] || fail "job should be queued before a worker runs"; ok "state queued"
 
 printf 'LETHE_WORKER_TOKEN=%s\n' "$WTOK" > "$W/.env.worker"; chmod 600 "$W/.env.worker"
+PY=$(uv run --project worker-runtime python -c 'import sys; print(sys.executable)')
 ( set -a; . "$W/.env.worker"; set +a
   LETHE_API_URL="$API" LETHE_INSECURE_LOCAL=1 LETHE_WORKDIR="$W/work" \
-  uv run --project worker-runtime python -m lethe_worker >"$W/worker.log" 2>&1 ) & PIDS+=($!)
+  exec setsid "$PY" -m lethe_worker >"$W/worker.log" 2>&1 ) & demo_process_track "$!" worker
 SEEN=queued; STATUS=queued
 for _ in $(seq 1 120); do
   http GET "/v1/jobs/$JOB" "$OP"; STATUS=$(echo "$BODY" | py "d['status']")
@@ -106,11 +92,10 @@ for p in "/v1/jobs/$JOB" "/v1/models/$MODEL/versions" "/v1/dataset-versions/$DSV
   http GET "$p" "$OP"; echo "$BODY" | grep -qE 'safetensors|datasets/|models/|checkpoints/|job_spec|lease_owner|"uri"' && fail "response leaks storage/internal data: $p"; done
 ok "no storage URIs or job payloads in any response"
 
-SISA_VERSION=$(py "d['version']" < plugins/unlearning_strategies/sisa/lethe_sisa/manifest.json)
 SID=""; for _ in $(seq 1 30); do
   http GET /v1/strategies "$ADMIN"; SID=$(echo "$BODY" | py "next((i['id'] for i in d['items'] if i['name']=='sisa' and i['version']=='$SISA_VERSION'),'')")
   [ -n "$SID" ] && break; sleep 1; done
-[ -n "$SID" ] || fail "worker did not register sisa $SISA_VERSION"; ok "worker registered sisa $SISA_VERSION from its installed plugin"
+[ -n "$SID" ] || fail "worker did not register the sisa strategy"; ok "worker registered sisa from its installed plugin"
 [ "$(echo "$BODY" | py "[i['enabled'] for i in d['items'] if i['name']=='sisa' and i['version']=='$SISA_VERSION'][0]")" = "False" ] || fail "new strategy must register disabled"; ok "strategy registered disabled"
 http POST /v1/worker/strategies "$WTOK" "{\"manifests\":[{\"name\":\"sisa\",\"version\":\"$SISA_VERSION\",\"api_version\":\"v1\",\"min_hardware\":\"cpu\",\"exact_unlearning\":true,\"supported_metrics\":[\"forget_acc\"],\"max_state_bytes\":1048576,\"max_runtime_ms\":600000,\"job_spec_schema\":{\"type\":\"object\"}}]}"; expect 409 "changed manifest rejected"
 http POST "/v1/strategies/$SID/enable" "$OP" '{}'; expect 403 "operator cannot enable strategy"
@@ -119,7 +104,7 @@ EXPS="{\"project_id\":\"$PROJ\",\"model_id\":\"$MODEL\",\"dataset_version_id\":\
 http POST /v1/experiments "$OP" "$EXPS"; expect 202 "SISA job submitted"; SJOB=$(echo "$BODY" | py "d['job_id']")
 ST=""; for _ in $(seq 1 90); do http GET "/v1/jobs/$SJOB" "$OP"; ST=$(echo "$BODY" | py "d['status']"); [ "$ST" = succeeded ] && break; [ "$ST" = failed ] && fail "SISA job failed: $BODY"; sleep 1; done
 [ "$ST" = succeeded ] || fail "SISA job did not finish: $ST"; ok "SISA job succeeded"
-[ "$(echo "$BODY" | py "d['metrics']['shards'] == 4")" = "True" ] || fail "SISA metrics missing"; [ "$(echo "$BODY" | py "d['has_checkpoint']")" = "True" ] || fail "per-shard checkpoints were not recorded"; ok "SISA metrics + checkpoints recorded"
+echo "$BODY" | py "d['metrics']['shards'] == 4" | grep -q True || fail "SISA metrics missing"; [ "$(echo "$BODY" | py "d['has_checkpoint']")" = "True" ] || fail "per-shard checkpoints were not recorded"; ok "SISA metrics + checkpoints recorded"
 OLDTOK=$WTOK; http POST "/v1/workers/$WID/rotate" "$ADMIN" '{}'; expect 200 "worker token rotated"
 WTOK=$(echo "$BODY" | py "d['token']")
 http POST /v1/worker/claim "$OLDTOK" "$CLAIM"; expect 401 "rotated-out token rejected immediately"
