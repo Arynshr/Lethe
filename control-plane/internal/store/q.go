@@ -17,6 +17,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrConflict covers optimistic-concurrency and uniqueness violations (409).
 	ErrConflict = errors.New("conflict")
+	// ErrTombstones: the dataset chain carries forgotten IDs; appends are refused until a tombstone-aware scan exists.
+	ErrTombstones = errors.New("dataset has tombstones")
 	// ErrStale means a fenced predicate matched no row (SEC-WRK-04).
 	ErrStale = errors.New("stale attempt")
 )

@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
+
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/store"
@@ -23,6 +25,15 @@ type Sweeper struct {
 	Now        func() time.Time
 	StaleAfter time.Duration
 	Log        *slog.Logger
+	// OnFailed runs in the sweep transaction after a job is failed, so a repair never outlives its dead job.
+	OnFailed func(ctx context.Context, q store.Q, job uuid.UUID, code string) error
+}
+
+func (s *Sweeper) failed(ctx context.Context, q store.Q, job uuid.UUID, code string) error {
+	if s.OnFailed == nil {
+		return nil
+	}
+	return s.OnFailed(ctx, q, job, code)
 }
 
 // Once runs one sweep in a single transaction: max-runtime kills first, then stale → retry (resume from
@@ -43,6 +54,9 @@ func (s *Sweeper) Once(ctx context.Context) error {
 			}
 			id := j.ID
 			if err := audit.Write(ctx, q, audit.Entry{Action: audit.MaxRuntimeKill, ResourceType: "job", ResourceID: &id, Meta: map[string]any{"attempt": j.Attempt}}); err != nil {
+				return err
+			}
+			if err := s.failed(ctx, q, j.ID, code); err != nil {
 				return err
 			}
 			killed++
@@ -74,6 +88,9 @@ func (s *Sweeper) Once(ctx context.Context) error {
 				return err
 			}
 			if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &id, Meta: map[string]any{"attempt": j.Attempt, "code": code}}); err != nil {
+				return err
+			}
+			if err := s.failed(ctx, q, id, code); err != nil {
 				return err
 			}
 			exhausted++

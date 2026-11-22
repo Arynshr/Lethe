@@ -33,19 +33,19 @@ func JobHasCheckpoint(ctx context.Context, q Q, id uuid.UUID) (bool, error) {
 
 // StrategyInfo is what job creation needs from a registered strategy.
 type StrategyInfo struct {
-	ID            uuid.UUID
-	Name, Version string
-	MinHardware   string
-	Enabled       bool
-	Schema        []byte // job_spec_schema from the immutable manifest
+	ID             uuid.UUID
+	Name, Version  string
+	MinHardware    string
+	Enabled, Exact bool
+	Schema         []byte // job_spec_schema from the immutable manifest
 }
 
 // GetStrategy loads a strategy by id.
 func GetStrategy(ctx context.Context, q Q, id uuid.UUID) (StrategyInfo, error) {
 	var s StrategyInfo
 	var schema string
-	err := q.QueryRow(ctx, `SELECT id, name, version, enabled, manifest->>'min_hardware', (manifest->'job_spec_schema')::text
-		FROM unlearning_strategies WHERE id=$1`, id).Scan(&s.ID, &s.Name, &s.Version, &s.Enabled, &s.MinHardware, &schema)
+	err := q.QueryRow(ctx, `SELECT id, name, version, enabled, manifest->>'min_hardware', (manifest->'job_spec_schema')::text,
+		COALESCE((manifest->>'exact_unlearning')::boolean,false) FROM unlearning_strategies WHERE id=$1`, id).Scan(&s.ID, &s.Name, &s.Version, &s.Enabled, &s.MinHardware, &schema, &s.Exact)
 	if err != nil {
 		return StrategyInfo{}, mapNoRows(err)
 	}

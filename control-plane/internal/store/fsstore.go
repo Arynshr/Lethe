@@ -138,3 +138,26 @@ func (c *ctxReader) Read(p []byte) (int, error) {
 	}
 	return c.r.Read(p)
 }
+
+// Alias gives an existing object a second key without copying bytes (hard link, write-once). A derived dataset
+// version needs its own unique key for the same data object; the hosted backend would use a server-side copy.
+func (f *FS) Alias(src, dst string, prefixes []string) error {
+	if _, err := ValidateKey(src, prefixes...); err != nil {
+		return err
+	}
+	if _, err := ValidateKey(dst, prefixes...); err != nil {
+		return err
+	}
+	sp, err := f.path(src)
+	if err != nil {
+		return err
+	}
+	dp, err := f.path(dst)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dp), 0o700); err != nil {
+		return err
+	}
+	return os.Link(sp, dp)
+}
