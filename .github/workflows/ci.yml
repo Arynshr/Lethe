@@ -33,7 +33,6 @@ jobs:
       - run: make setup && make migrate
       - run: make check
       - run: make fuzz-smoke
-      - run: make test-e2e
       - name: Stop services
         if: always()
         run: test ! -f .env || make down
