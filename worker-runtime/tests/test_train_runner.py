@@ -98,7 +98,7 @@ def make_claim(
     kind: str = "train",
     version: str = "train.v1",
 ) -> tuple[Claim, str]:
-    ds, slot = uuid4(), uuid4()
+    job, ds, slot = uuid4(), uuid4(), uuid4()
     key = ds_key or f"datasets/{ds}/{uuid4()}/data.safetensors"
     if ds_key is None:
         write_atomic(tmp / "art", key, data)
@@ -113,13 +113,13 @@ def make_claim(
             "size_bytes": len(data),
         },
         "slots": [{"slot_id": str(slot), "kind": "model", "key": skey}],
-        "checkpoint_prefix": "checkpoints/x",
+        "checkpoint_prefix": f"checkpoints/{job}",
         "params": {"seed": 1, "max_iter": 50},
     }
     claim = Claim.model_validate_json(
         json.dumps(
             {
-                "job_id": str(uuid4()),
+                "job_id": str(job),
                 "attempt": 1,
                 "type": "train",
                 "job_spec": spec,

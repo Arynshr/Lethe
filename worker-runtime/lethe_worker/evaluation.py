@@ -1,5 +1,5 @@
-"""Platform-owned evaluation: forget accuracy, retain accuracy and a loss-threshold membership-inference
-signal for base and candidate models."""
+"""Platform-owned evaluation: forget accuracy, retain accuracy and a
+loss-threshold membership-inference signal"""
 
 from __future__ import annotations
 
@@ -10,6 +10,29 @@ from lethe_worker.datareader import Rows
 from lethe_worker.errors import InvalidResultError
 
 MAX_MIA_SAMPLES = 2000
+
+# Mirror of contracts/enums.json `eval_metrics` (name → (min, max, integer)); a drift test keeps them identical. The
+# control plane re-checks every value server-side and fails the job on any violation (lethe.md §10).
+EVAL_METRIC_RANGES: dict[str, tuple[float, float, bool]] = {
+    "forget_acc": (0.0, 1.0, False),
+    "base_forget_acc": (0.0, 1.0, False),
+    "retain_acc": (0.0, 1.0, False),
+    "base_retain_acc": (0.0, 1.0, False),
+    "mia_advantage": (0.0, 0.5, False),
+    "base_mia_advantage": (0.0, 0.5, False),
+    "forgotten_rows": (0.0, float(1 << 30), True),
+    "retained_rows": (0.0, float(1 << 30), True),
+}
+
+
+def check_ranges(m: dict[str, float]) -> None:
+    """Exactly the catalogued metrics, finite, in range and integral where declared; otherwise invalid_result."""
+    if set(m) != set(EVAL_METRIC_RANGES):
+        raise InvalidResultError("evaluation metrics do not match the contract")
+    for name, (lo, hi, integer) in EVAL_METRIC_RANGES.items():
+        v = m[name]
+        if not np.isfinite(v) or v < lo or v > hi or (integer and v != float(int(v))):
+            raise InvalidResultError("evaluation metric out of range")
 
 
 class _Model:
@@ -85,6 +108,5 @@ def evaluate(base: bytes, candidate: bytes, retained: Rows, forgotten: Rows, see
         "forgotten_rows": float(len(forgotten.y)),
         "retained_rows": float(len(retained.y)),
     }
-    if not all(np.isfinite(v) for v in m.values()):
-        raise InvalidResultError("non-finite evaluation metric")
+    check_ranges(m)
     return m

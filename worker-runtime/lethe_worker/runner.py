@@ -7,20 +7,22 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
 from lethe_worker.capabilities import Capabilities
-from lethe_worker.checkpoint import read_verified, write_atomic
+from lethe_worker.checkpoint import write_atomic
 from lethe_worker.client import ApiError, Client, PlanDeniedError, StaleAttemptError, UnauthorizedError
 from lethe_worker.config import WorkerConfig
 from lethe_worker.ctx import JobCtx
-from lethe_worker.datareader import MAX_REQUEST_IDS, DataReader, parse_id_list
+from lethe_worker.datareader import parse_id_list
 from lethe_worker.errors import LetheError
 from lethe_worker.evaluation import evaluate
 from lethe_worker.models import Claim, EvaluateSpec, StrategySpec, TrainSpec, UnlearnSpec
@@ -32,7 +34,9 @@ MAX_MODEL_BYTES = 64 << 20
 MAX_IDLIST_BYTES = 32 << 20
 
 log = logging.getLogger("lethe.worker")
+_WORKDIR_NAME = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9]{1,9}$")
 HEARTBEAT_S = 30.0
+MAX_DATASET_BYTES = 256 << 20
 
 
 def _evt(event: str, **fields: object) -> None:
@@ -103,6 +107,7 @@ class Runner:
         self.stop = threading.Event()  # set by SIGTERM: finish the current job, claim nothing new
 
     def run_forever(self, idle: Callable[[float], None] = time.sleep) -> int:
+        self._sweep_workdirs()  # a SIGKILL leaves per-attempt directories behind; this process owns its root
         while not self.stop.is_set():
             try:
                 if not self.run_once():
@@ -113,7 +118,22 @@ class Runner:
             except ApiError as e:
                 _evt("worker.api_error", code=e.code, status=e.status)
                 idle(2.0)
+            except Exception:  # noqa: BLE001 - one bad job must never take the service down; the lease expires and retries
+                _evt("worker.loop_error", code="internal")
+                idle(2.0)
         return 0
+
+    def _workdir(self, claim: Claim) -> Path:
+        """Per (job, attempt): a reclaimed job always gets a fresh attempt number, so leftovers can never collide."""
+        return self._cfg.workdir_root / f"{claim.job_id}-{claim.attempt}"
+
+    def _sweep_workdirs(self) -> None:
+        root = self._cfg.workdir_root
+        if not root.is_dir():
+            return
+        for p in root.iterdir():
+            if _WORKDIR_NAME.match(p.name) and p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p, ignore_errors=True)
 
     def run_once(self) -> bool:
         """Claim and process at most one job; False means nothing was claimed."""
@@ -121,11 +141,13 @@ class Runner:
         if claim is None:
             return False
         _evt("job.started", job_id=str(claim.job_id), attempt=claim.attempt)
-        workdir = self._cfg.workdir_root / str(claim.job_id)
-        workdir.mkdir(mode=0o700, parents=True, exist_ok=False)
+        workdir = self._workdir(claim)
         try:
+            workdir.mkdir(mode=0o700, parents=True, exist_ok=False)
             with Heartbeat(self._client, claim, self._hb_s) as hb:
                 self._process(claim, hb)
+        except OSError:  # the workdir could not be prepared: report it so the server retries, never crash the loop
+            self._fail(claim, "internal")
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         return True
@@ -182,15 +204,8 @@ class Runner:
         validate_key(spec.dataset.key, "datasets")
         slot = spec.slots[0]
         validate_key(slot.key, "models")
-
-        def read_input(key: str, checksum: str, max_bytes: int) -> bytes:
-            validate_key(key, "datasets", "models")
-            return read_verified(root, key, checksum, max_bytes)
-
-        rows = DataReader(read_input).read(
-            spec.dataset.model_dump(mode="json"),
-            spec.dataset.exclusion.model_dump() if spec.dataset.exclusion else None,
-        )
+        ctx = self._ctx(claim, spec.checkpoint_prefix, {s.kind: s for s in spec.slots}, hb)
+        rows = ctx.read_dataset(spec.dataset.model_dump(mode="json"))  # DataReader: exclusion always applied
         model, metrics = fit(rows.x, rows.y, seed=spec.params.seed, max_iter=spec.params.max_iter)
         w = write_atomic(root, slot.key, model)
         return {
@@ -223,9 +238,7 @@ class Runner:
         if strategy is None:
             raise LetheError("unsupported", "strategy not installed on this worker", retryable=False)
         ctx = self._ctx(claim, spec.checkpoint_prefix, {s.kind: s for s in spec.slots}, hb)
-        requested = parse_id_list(
-            ctx.read_input(spec.id_list.key, spec.id_list.checksum, MAX_IDLIST_BYTES, "repairs"), MAX_REQUEST_IDS
-        )
+        requested = parse_id_list(ctx.read_input(spec.id_list.key, spec.id_list.checksum, MAX_IDLIST_BYTES, "repairs"))
         ds = spec.dataset.model_dump(mode="json")
         cls = ctx.reader.classify(ds, ds.get("exclusion"), requested)
         del requested  # sample IDs live only as long as needed (SEC-DATA-10)
