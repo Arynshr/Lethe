@@ -1,0 +1,19 @@
+[project]
+name = "lethe-gradient-reversal"
+version = "0.1.0"
+description = "gradient ascent on the forget set (stub)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.entry-points."lethe.strategies"]
+gradient_reversal = "lethe_gradient_reversal.strategy:GradientReversal"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lethe_gradient_reversal"]
+
+[tool.setuptools.package-data]
+lethe_gradient_reversal = ["manifest.json"]

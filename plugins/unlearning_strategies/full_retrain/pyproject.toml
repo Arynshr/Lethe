@@ -1,0 +1,19 @@
+[project]
+name = "lethe-full-retrain"
+version = "0.1.0"
+description = "External hardware required: full retrain from scratch (stub, GPU only)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.entry-points."lethe.strategies"]
+full_retrain = "lethe_full_retrain.strategy:FullRetrain"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lethe_full_retrain"]
+
+[tool.setuptools.package-data]
+lethe_full_retrain = ["manifest.json"]

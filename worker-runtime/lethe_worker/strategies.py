@@ -11,7 +11,13 @@ from typing import Any, Protocol, runtime_checkable
 from lethe_worker.errors import LetheError
 
 GROUP = "lethe.strategies"
-ALLOWLIST: tuple[str, ...] = ("lethe_sisa",)  # adding a strategy = new package + this list + image rebuild
+# Adding a strategy = new package + an entry here + image rebuild.
+ALLOWLIST: tuple[str, ...] = (
+    "lethe_sisa",
+    "lethe_gradient_reversal",
+    "lethe_fine_tune",
+    "lethe_full_retrain",
+)
 
 log = logging.getLogger("lethe.worker")
 

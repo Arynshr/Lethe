@@ -229,3 +229,8 @@ __pycache__/
 dist/
 node_modules/
 coverage*
+
+# embedded SPA placeholder so `go build` works before the UI is built
+!frontend/dist/
+frontend/dist/*
+!frontend/dist/.gitkeep

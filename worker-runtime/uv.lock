@@ -123,6 +123,21 @@ wheels = [
 ]
 
 [[package]]
+name = "lethe-fine-tune"
+version = "0.1.0"
+source = { editable = "../plugins/unlearning_strategies/fine_tune" }
+
+[[package]]
+name = "lethe-full-retrain"
+version = "0.1.0"
+source = { editable = "../plugins/unlearning_strategies/full_retrain" }
+
+[[package]]
+name = "lethe-gradient-reversal"
+version = "0.1.0"
+source = { editable = "../plugins/unlearning_strategies/gradient_reversal" }
+
+[[package]]
 name = "lethe-sisa"
 version = "1.1.0"
 source = { editable = "../plugins/unlearning_strategies/sisa" }
@@ -146,6 +161,9 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
+    { name = "lethe-fine-tune" },
+    { name = "lethe-full-retrain" },
+    { name = "lethe-gradient-reversal" },
     { name = "lethe-sisa" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -164,6 +182,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx" },
+    { name = "lethe-fine-tune", editable = "../plugins/unlearning_strategies/fine_tune" },
+    { name = "lethe-full-retrain", editable = "../plugins/unlearning_strategies/full_retrain" },
+    { name = "lethe-gradient-reversal", editable = "../plugins/unlearning_strategies/gradient_reversal" },
     { name = "lethe-sisa", editable = "../plugins/unlearning_strategies/sisa" },
     { name = "numpy" },
     { name = "pydantic" },

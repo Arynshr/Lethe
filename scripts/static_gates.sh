@@ -14,5 +14,7 @@ if grep -rnE --include='*.go' 'UPDATE jobs SET status' control-plane | grep -v '
 if grep -rnE --include='*.go' 'UPDATE repair_requests SET status' control-plane | grep -v '_test\.go' | grep -v 'internal/store/repair.go'; then echo "GATE FAIL: raw repair SET status"; fail=1; fi
 chk 'fmt\.Sprintf\(.*(SELECT|INSERT|UPDATE|DELETE) ' '*.go' control-plane
 chk 'SELECT \*' '*.go' control-plane
-chk 'localStorage|dangerouslySetInnerHTML|innerHTML' '*.ts' frontend
+for ext in '*.ts' '*.tsx'; do
+  chk 'localStorage|dangerouslySetInnerHTML|innerHTML|document\.write|new Function|eval\(' "$ext" frontend/src
+done
 exit $fail

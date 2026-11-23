@@ -1,0 +1,19 @@
+[project]
+name = "lethe-fine-tune"
+version = "0.1.0"
+description = "fine-tune on retained data (stub)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.entry-points."lethe.strategies"]
+fine_tune = "lethe_fine_tune.strategy:FineTune"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lethe_fine_tune"]
+
+[tool.setuptools.package-data]
+lethe_fine_tune = ["manifest.json"]
