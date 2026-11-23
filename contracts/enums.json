@@ -168,5 +168,64 @@
     "cancelled",
     "infeasible",
     "failed"
-  ]
+  ],
+  "worker_fail_codes": {
+    "artifact_corrupt": {
+      "retryable": false
+    },
+    "unsupported": {
+      "retryable": false
+    },
+    "invalid_result": {
+      "retryable": false
+    },
+    "max_runtime_exceeded": {
+      "retryable": false
+    },
+    "internal": {
+      "retryable": true
+    }
+  },
+  "eval_metrics": {
+    "forget_acc": {
+      "min": 0,
+      "max": 1,
+      "integer": false
+    },
+    "base_forget_acc": {
+      "min": 0,
+      "max": 1,
+      "integer": false
+    },
+    "retain_acc": {
+      "min": 0,
+      "max": 1,
+      "integer": false
+    },
+    "base_retain_acc": {
+      "min": 0,
+      "max": 1,
+      "integer": false
+    },
+    "mia_advantage": {
+      "min": 0,
+      "max": 0.5,
+      "integer": false
+    },
+    "base_mia_advantage": {
+      "min": 0,
+      "max": 0.5,
+      "integer": false
+    },
+    "forgotten_rows": {
+      "min": 0,
+      "max": 1073741824,
+      "integer": true
+    },
+    "retained_rows": {
+      "min": 0,
+      "max": 1073741824,
+      "integer": true
+    }
+  }
 }
