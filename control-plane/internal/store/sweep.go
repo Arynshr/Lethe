@@ -49,3 +49,11 @@ func LockStale(ctx context.Context, q Q, cutoff time.Time, limit int) ([]Running
 		ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $2`, cutoff, limit)
 	return scanRunning(rows, err)
 }
+
+// RetryState reads a job's attempt and retry budget. Callers hold the row lock (a fenced Transition just ran), so the
+// values cannot change underneath the retry decision.
+func RetryState(ctx context.Context, q Q, id uuid.UUID) (Running, error) {
+	r := Running{ID: id}
+	err := q.QueryRow(ctx, `SELECT attempt, retry_count, max_retries FROM jobs WHERE id=$1`, id).Scan(&r.Attempt, &r.RetryCount, &r.MaxRetries)
+	return r, mapNoRows(err)
+}

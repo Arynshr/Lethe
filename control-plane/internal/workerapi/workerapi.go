@@ -15,8 +15,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/queue"
+	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 )
 
@@ -45,8 +47,18 @@ var (
 	metricName = regexp.MustCompile(`^[a-z0-9_.]{1,64}$`)
 	pathName   = regexp.MustCompile(`^[a-z_]{1,64}$`)
 	hex64      = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	failCodes  = map[string]bool{"artifact_corrupt": true, "unsupported": true, "invalid_result": true, "max_runtime_exceeded": true, "internal": true}
 )
+
+// failSpec looks a worker-reported failure code up in the contract catalogue. An unknown code, or a catalogue that
+// cannot be loaded, is rejected: retryability is the server's decision and fails closed (SEC-WRK-05, SEC-FS).
+func failSpec(code string) (contracts.FailCodeSpec, bool) {
+	enums, err := contracts.Default()
+	if err != nil {
+		return contracts.FailCodeSpec{}, false
+	}
+	spec, ok := enums.WorkerFail[code]
+	return spec, ok
+}
 
 // Service implements the worker use cases.
 type Service struct {
@@ -325,31 +337,52 @@ func Sanitize(s string) string {
 	return string(b)
 }
 
-// Fail marks the job failed (terminal); retry decisions belong to the scheduler sweep (Phase 1).
+// Fail ends the worker's attempt. The server decides retryability from the contract catalogue, never the worker:
+// a retryable code (a transient runtime error) re-queues the job through the same reclaim path as a dead worker, so
+// the checkpoint is kept and the retry budget is shared; a non-retryable code, or an exhausted budget, is terminal and
+// ends the repair in the same transaction.
 func (s *Service) Fail(ctx context.Context, w store.Worker, job uuid.UUID, attempt int, code, msg string) error {
-	if attempt < 1 || !failCodes[code] {
+	spec, ok := failSpec(code)
+	if attempt < 1 || !ok {
 		return ErrInvalidPayload
 	}
 	f := store.Fence{Worker: w.ID, Attempt: attempt}
 	m := Sanitize(msg)
+	requeued := false
 	err := s.DB.Tx(ctx, func(q store.Q) error {
-		if err := store.Transition(ctx, q, job, queue.Running, queue.Failed, &f, store.Patch{ErrorCode: &code, ErrorMsg: &m}); err != nil {
+		requeued = false
+		var onFailed scheduler.OnFailed
+		if s.Repairs != nil {
+			onFailed = s.Repairs.OnJobEnded
+		}
+		patch := store.Patch{ErrorCode: &code, ErrorMsg: &m}
+		if spec.Retryable {
+			var err error
+			requeued, err = scheduler.Reclaim(ctx, q, job, &f, code, patch, onFailed)
+			return err
+		}
+		if err := store.Transition(ctx, q, job, queue.Running, queue.Failed, &f, patch); err != nil {
 			return err
 		}
 		if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &job,
 			Meta: map[string]any{"attempt": attempt, "code": code}}); err != nil {
 			return err
 		}
-		if s.Repairs != nil {
-			return s.Repairs.OnJobEnded(ctx, q, job, code)
+		if onFailed != nil {
+			return onFailed(ctx, q, job, code)
 		}
 		return nil
 	})
 	if errors.Is(err, store.ErrStale) {
 		return s.stale(ctx, w, job, f)
 	}
-	if err == nil {
-		s.Log.Info("job.failed", "worker_id", w.ID, "job_id", job, "attempt", attempt, "code", code)
+	if err != nil {
+		return err
 	}
-	return err
+	if requeued {
+		s.Log.Warn("job.retry_queued", "worker_id", w.ID, "job_id", job, "attempt", attempt, "code", code)
+		return nil
+	}
+	s.Log.Info("job.failed", "worker_id", w.ID, "job_id", job, "attempt", attempt, "code", code)
+	return nil
 }

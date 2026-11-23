@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,5 +160,17 @@ func (f *FS) Alias(src, dst string, prefixes []string) error {
 	if err := os.MkdirAll(filepath.Dir(dp), 0o700); err != nil {
 		return err
 	}
-	return os.Link(sp, dp)
+	if err := os.Link(sp, dp); err != nil {
+		// Idempotent: the destination already being a link to the same object (an earlier approval attempt of the
+		// same candidate) is success. Anything else, including a different object under that key, is refused.
+		if errors.Is(err, fs.ErrExist) {
+			si, e1 := os.Stat(sp)
+			di, e2 := os.Stat(dp)
+			if e1 == nil && e2 == nil && os.SameFile(si, di) {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }

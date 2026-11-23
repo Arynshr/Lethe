@@ -17,7 +17,7 @@ type Repair struct {
 	BaseDatasetVersionID, RollbackTo, StrategyID, IDListArtifactID *uuid.UUID
 	CandidateDatasetID, CandidateModelID, ApprovedBy               *uuid.UUID
 	Guarantee, PathTaken, InfeasibleCode, Reason                   *string
-	Unknown, AlreadyForgotten, Forgotten                           *int
+	Unknown, AlreadyForgotten, Forgotten, Submitted                *int
 	ApprovedAt                                                     *time.Time
 	CreatedAt                                                      time.Time
 }
@@ -25,24 +25,24 @@ type Repair struct {
 const repairCols = `id, type, status, required_guarantee, project_id, target_model_id, base_model_version_id, requested_by,
 	base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id,
 	candidate_dataset_version_id, candidate_model_version_id, approved_by,
-	guarantee, path_taken, infeasible_code, reason, unknown_count, already_forgotten_count, forgotten_count, approved_at, created_at`
+	guarantee, path_taken, infeasible_code, reason, unknown_count, already_forgotten_count, forgotten_count, submitted_count, approved_at, created_at`
 
 func scanRepair(row interface{ Scan(...any) error }) (Repair, error) {
 	var r Repair
 	err := row.Scan(&r.ID, &r.Type, &r.Status, &r.RequiredGuarantee, &r.ProjectID, &r.TargetModelID, &r.BaseModelVersionID, &r.RequestedBy,
 		&r.BaseDatasetVersionID, &r.RollbackTo, &r.StrategyID, &r.IDListArtifactID,
 		&r.CandidateDatasetID, &r.CandidateModelID, &r.ApprovedBy,
-		&r.Guarantee, &r.PathTaken, &r.InfeasibleCode, &r.Reason, &r.Unknown, &r.AlreadyForgotten, &r.Forgotten, &r.ApprovedAt, &r.CreatedAt)
+		&r.Guarantee, &r.PathTaken, &r.InfeasibleCode, &r.Reason, &r.Unknown, &r.AlreadyForgotten, &r.Forgotten, &r.Submitted, &r.ApprovedAt, &r.CreatedAt)
 	return r, mapNoRows(err)
 }
 
 // InsertRepair creates a repair. The partial unique index allows one live repair per model → ErrConflict.
 func InsertRepair(ctx context.Context, q Q, r Repair) error {
 	_, err := q.Exec(ctx, `INSERT INTO repair_requests (id, type, status, required_guarantee, project_id, target_model_id, base_model_version_id,
-		requested_by, base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id, reason)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		requested_by, base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id, reason, submitted_count)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		r.ID, r.Type, r.Status, r.RequiredGuarantee, r.ProjectID, r.TargetModelID, r.BaseModelVersionID, r.RequestedBy,
-		r.BaseDatasetVersionID, r.RollbackTo, r.StrategyID, r.IDListArtifactID, r.Reason)
+		r.BaseDatasetVersionID, r.RollbackTo, r.StrategyID, r.IDListArtifactID, r.Reason, r.Submitted)
 	if IsUnique(err) {
 		return ErrConflict
 	}
@@ -258,6 +258,21 @@ func LockModelBase(ctx context.Context, q Q, model, project uuid.UUID) (ModelBas
 		WHERE m.id=$1 AND m.project_id=$2 FOR UPDATE OF m`, model, project).
 		Scan(&b.CurrentVersionID, &b.TrainedOnDatasetVersionID, &b.AppliedForgetSeq)
 	return b, mapNoRows(err)
+}
+
+// ModelCurrentVersion reads a model's current version without locking (pre-checks only; the approval transaction
+// re-reads it under lock).
+func ModelCurrentVersion(ctx context.Context, q Q, model uuid.UUID) (*uuid.UUID, error) {
+	var cur *uuid.UUID
+	err := q.QueryRow(ctx, `SELECT current_version_id FROM models WHERE id=$1`, model).Scan(&cur)
+	return cur, mapNoRows(err)
+}
+
+// DatasetHeadID reads a dataset's head version without locking (pre-checks only).
+func DatasetHeadID(ctx context.Context, q Q, dataset uuid.UUID) (*uuid.UUID, error) {
+	var head *uuid.UUID
+	err := q.QueryRow(ctx, `SELECT head_version_id FROM datasets WHERE id=$1`, dataset).Scan(&head)
+	return head, mapNoRows(err)
 }
 
 // LockModelCurrent row-locks a model by id and returns its current version id (approval).
