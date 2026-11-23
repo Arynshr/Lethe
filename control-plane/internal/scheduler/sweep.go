@@ -26,7 +26,7 @@ type Sweeper struct {
 	StaleAfter time.Duration
 	Log        *slog.Logger
 	// OnFailed runs in the sweep transaction after a job is failed, so a repair never outlives its dead job.
-	OnFailed func(ctx context.Context, q store.Q, job uuid.UUID, code string) error
+	OnFailed OnFailed
 }
 
 func (s *Sweeper) failed(ctx context.Context, q store.Q, job uuid.UUID, code string) error {
@@ -66,34 +66,16 @@ func (s *Sweeper) Once(ctx context.Context) error {
 			return err
 		}
 		for _, j := range stale {
-			id := j.ID
-			if err := store.Transition(ctx, q, id, queue.Running, queue.Stale, nil, store.Patch{}); err != nil {
-				return err
-			}
-			if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobStale, ResourceType: "job", ResourceID: &id, Meta: map[string]any{"attempt": j.Attempt}}); err != nil {
-				return err
-			}
-			if j.RetryCount < j.MaxRetries {
-				if err := store.Transition(ctx, q, id, queue.Stale, queue.Queued, nil, store.Patch{}); err != nil {
-					return err
-				}
-				if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobRetryQueued, ResourceType: "job", ResourceID: &id, Meta: map[string]any{"attempt": j.Attempt}}); err != nil {
-					return err
-				}
-				requeued++
-				continue
-			}
 			code := ErrCodeRetriesExhausted
-			if err := store.Transition(ctx, q, id, queue.Stale, queue.Failed, nil, store.Patch{ErrorCode: &code}); err != nil {
+			requeued1, err := Reclaim(ctx, q, j.ID, nil, "", store.Patch{ErrorCode: &code}, s.OnFailed)
+			if err != nil {
 				return err
 			}
-			if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &id, Meta: map[string]any{"attempt": j.Attempt, "code": code}}); err != nil {
-				return err
+			if requeued1 {
+				requeued++
+			} else {
+				exhausted++
 			}
-			if err := s.failed(ctx, q, id, code); err != nil {
-				return err
-			}
-			exhausted++
 		}
 		return nil
 	})

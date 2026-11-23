@@ -50,6 +50,9 @@ type CreateResult struct {
 	Replayed bool
 }
 
+// maxResubmits bounds the chain of ended repairs a dedup key may be re-derived through.
+const maxResubmits = 8
+
 type resolved struct {
 	Base store.ModelVersionFull
 	DS   store.DatasetVersionFull
@@ -180,13 +183,11 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 	}
 	repairID, candVID := s.NewID(), s.NewID()
 	idKey := "repairs/" + repairID.String() + "/ids.json"
+	// The candidate key is only reserved here. The object behind it is materialised at approval, never before: a request
+	// that is denied, infeasible, failed, cancelled or rejected must cost no dataset-sized object (lethe.md §9.9).
 	candKey := "datasets/" + pre.DS.DatasetID.String() + "/" + candVID.String() + "/data.safetensors"
 	n, idsHash, err := s.FS.Put(ctx, idKey, []string{"repairs"}, bytes.NewReader(body), int64(len(body))+1, 0)
 	if err != nil {
-		return CreateResult{}, err
-	}
-	if err := s.FS.Alias(pre.DS.Key, candKey, []string{"datasets"}); err != nil {
-		s.FS.Discard(idKey)
 		return CreateResult{}, err
 	}
 	var res CreateResult
@@ -237,20 +238,40 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		if jobspec.Validate(si.Schema, raw) != nil {
 			return registry.ErrValidation // bad specs go back to the requester, never to a worker
 		}
-		jid, existing, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID,
-			DedupKey: "repair:" + sum(in.ModelID.String(), r.Base.ID.String(), idsSum), Type: "unlearn", Backend: backend,
-			Hardware: si.MinHardware, Spec: raw, SpecVersion: queue.SpecVersionSISAUnlearn})
-		if err != nil {
-			return err
-		}
-		if existing { // same repair submitted twice → one job
+		// The key covers everything that changes what the repair means (requester, required guarantee, backend,
+		// strategy), so a different intent can never collapse into an existing request.
+		dedup := sum("repair", in.ModelID.String(), r.Base.ID.String(), idsSum, req, backend, si.ID.String(), a.ID.String())
+		var jid uuid.UUID
+		for attempt := 0; ; attempt++ {
+			var existing bool
+			jid, existing, err = s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID, DedupKey: dedup, Type: "unlearn",
+				Backend: backend, Hardware: si.MinHardware, Spec: raw, SpecVersion: queue.SpecVersionSISAUnlearn})
+			if err != nil {
+				return err
+			}
+			if !existing {
+				break
+			}
 			rid, err := store.RepairIDByJob(ctx, q, jid)
 			if err != nil {
 				return err
 			}
-			res = CreateResult{ID: rid, Status: policy.StStrategySelected, JobID: &jid, Replayed: true}
-			return nil
+			prev, err := store.GetRepair(ctx, q, rid)
+			if err != nil {
+				return err
+			}
+			if policy.ActiveRepair(prev.Status) { // same repair submitted twice → one job, reported as it really is
+				res = CreateResult{ID: rid, Status: prev.Status, JobID: &jid, Replayed: true}
+				return nil
+			}
+			// The earlier repair already ended (failed, cancelled, rejected, infeasible): this is a legitimate new
+			// attempt, so derive the next key deterministically from the ended repair. Bounded.
+			if attempt >= maxResubmits {
+				return store.ErrConflict
+			}
+			dedup = sum(dedup, rid.String())
 		}
+		submitted := len(ids)
 		artID := s.NewID()
 		if err := store.InsertArtifactWithID(ctx, q, artID, jid, "id_list", idKey, idsHash, n); err != nil {
 			return err
@@ -260,7 +281,7 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		}
 		rep := store.Repair{ID: repairID, Type: "forget", Status: policy.StStrategySelected, RequiredGuarantee: req, ProjectID: in.ProjectID,
 			TargetModelID: in.ModelID, BaseModelVersionID: r.Base.ID, RequestedBy: a.ID, BaseDatasetVersionID: &r.DS.ID,
-			StrategyID: &si.ID, IDListArtifactID: &artID}
+			StrategyID: &si.ID, IDListArtifactID: &artID, Submitted: &submitted}
 		if in.Reason != "" {
 			rep.Reason = &in.Reason
 		}
@@ -280,8 +301,7 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 			Meta: map[string]any{"type": "forget", "required_guarantee": req, "id_count": len(ids), "backend_type": backend}})
 	})
 	if err != nil || res.Replayed {
-		s.FS.Discard(idKey) // unused objects of a failed or replayed request
-		s.FS.Discard(candKey)
+		s.FS.Discard(idKey) // unused id_list object of a failed or replayed request
 	}
 	if err != nil {
 		s.indeterminate(ctx, a, err)

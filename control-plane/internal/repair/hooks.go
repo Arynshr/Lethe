@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/queue"
@@ -16,9 +17,6 @@ import (
 )
 
 var _ workerapi.RepairHooks = (*Service)(nil)
-
-// RequiredEvalMetrics must all be present and finite for an evaluation result to be accepted.
-var RequiredEvalMetrics = []string{"forget_acc", "base_forget_acc", "retain_acc", "base_retain_acc", "mia_advantage", "forgotten_rows", "retained_rows"}
 
 func int32p(n int) *int { return &n }
 
@@ -50,8 +48,18 @@ func (s *Service) OnPlan(ctx context.Context, q store.Q, in workerapi.PlanIn) (w
 	if err != nil {
 		return workerapi.PlanOut{}, err
 	}
-	d, perr := policy.DecidePlan(policy.PlanInput{Strategy: si.Name, ManifestExact: si.Exact, Required: r.RequiredGuarantee, Path: in.Path,
-		Forgotten: in.Forgotten, AlreadyForgotten: in.AlreadyForgotten, Unknown: in.Unknown})
+	// The worker's classification must account for every submitted ID before any guarantee is considered. A worker
+	// that reports fewer IDs than were requested cannot earn `exact` for the whole request (SEC-WRK-05, SEC-DATA-09).
+	cerr := policy.CheckCounts(r.Submitted, in.Unknown, in.AlreadyForgotten, in.Forgotten)
+	var d policy.PlanDecision
+	perr := cerr
+	switch {
+	case errors.Is(cerr, policy.ErrCountMismatch):
+		d, perr = policy.PlanDecision{Outcome: policy.Deny, Code: policy.CodeCountMismatch}, nil
+	case cerr == nil:
+		d, perr = policy.DecidePlan(policy.PlanInput{Strategy: si.Name, ManifestExact: si.Exact, Required: r.RequiredGuarantee, Path: in.Path,
+			Forgotten: in.Forgotten, AlreadyForgotten: in.AlreadyForgotten, Unknown: in.Unknown})
+	}
 	if perr != nil { // fail closed: indeterminate input denies
 		d = policy.PlanDecision{Outcome: policy.Deny, Code: policy.CodeIndeterminate}
 	}
@@ -61,8 +69,11 @@ func (s *Service) OnPlan(ctx context.Context, q store.Q, in workerapi.PlanIn) (w
 			return workerapi.PlanOut{}, err
 		}
 		code := d.Code
-		if err := store.TransitionRepair(ctx, q, r.ID, r.Status, policy.StInfeasible, store.RepairPatch{InfeasibleCode: &code,
-			Unknown: int32p(in.Unknown), AlreadyForgotten: int32p(in.AlreadyForgotten), Forgotten: int32p(in.Forgotten)}); err != nil {
+		patch := store.RepairPatch{InfeasibleCode: &code}
+		if cerr == nil { // counts that do not reconcile are untrusted and never recorded
+			patch.Unknown, patch.AlreadyForgotten, patch.Forgotten = int32p(in.Unknown), int32p(in.AlreadyForgotten), int32p(in.Forgotten)
+		}
+		if err := store.TransitionRepair(ctx, q, r.ID, r.Status, policy.StInfeasible, patch); err != nil {
 			return workerapi.PlanOut{}, err
 		}
 		if err := store.DiscardCandidates(ctx, q, r); err != nil {
@@ -163,10 +174,14 @@ func (s *Service) OnValidate(ctx context.Context, q store.Q, c workerapi.Complet
 		if r.Status != policy.StEvaluating {
 			return "repair_not_evaluating", nil
 		}
-		for _, m := range RequiredEvalMetrics {
-			if _, ok := c.Metrics[m]; !ok {
-				return "missing_metric", nil
-			}
+		// Exactly the catalogued metrics, finite, in range and integral where declared: an out-of-contract value
+		// (accuracy 20, negative row count) must never reach pending_approval or the approver's advisory flags.
+		enums, err := contracts.Default()
+		if err != nil {
+			return "", err
+		}
+		if enums.CheckEvalMetrics(c.Metrics) != nil {
+			return "metrics_out_of_contract", nil
 		}
 	default:
 		return "unsupported_type", nil

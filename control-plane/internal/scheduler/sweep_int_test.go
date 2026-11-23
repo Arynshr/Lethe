@@ -167,3 +167,73 @@ func TestSweep_ZombieCompleteAfterReclaimIsStale(t *testing.T) {
 		t.Fatalf("zombie heartbeat must be ErrStale, got %v", err)
 	}
 }
+
+// reclaim runs scheduler.Reclaim in its own transaction and reports whether the job was re-queued and which job
+// ids OnFailed saw.
+func (e env) reclaim(id uuid.UUID, fence *store.Fence, cause, exhausted string) (bool, []uuid.UUID, error) {
+	var ended []uuid.UUID
+	var requeued bool
+	err := e.sw.DB.Tx(e.ctx, func(q store.Q) error {
+		ended = nil
+		var err error
+		requeued, err = scheduler.Reclaim(e.ctx, q, id, fence, cause, store.Patch{ErrorCode: &exhausted},
+			func(_ context.Context, _ store.Q, job uuid.UUID, code string) error {
+				if code != exhausted {
+					return store.ErrConflict
+				}
+				ended = append(ended, job)
+				return nil
+			})
+		return err
+	})
+	return requeued, ended, err
+}
+
+func TestReclaim_RetryableFailureRequeuesAndKeepsCheckpoint(t *testing.T) {
+	e := setup(t)
+	id := e.running(t, 0, 3, 600000, time.Minute, time.Second)
+	must(t, e.su, `UPDATE jobs SET checkpoint_uri='checkpoints/x/state.json', checkpoint_checksum=$2 WHERE id=$1`, id, "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0")
+	requeued, ended, err := e.reclaim(id, &store.Fence{Worker: e.wrk, Attempt: 1}, "internal", "internal")
+	if err != nil || !requeued || len(ended) != 0 {
+		t.Fatalf("want requeued without ending the repair, got requeued=%v ended=%v err=%v", requeued, ended, err)
+	}
+	s := e.get(t, id)
+	if s.Status != "queued" || s.Retry != 1 || !s.NoLease {
+		t.Fatalf("want queued/retry 1/lease released, got %+v", s)
+	}
+	var cp *string
+	if err := e.su.QueryRow(e.ctx, `SELECT checkpoint_uri FROM jobs WHERE id=$1`, id).Scan(&cp); err != nil || cp == nil {
+		t.Fatalf("checkpoint must survive the retry: %v %v", cp, err)
+	}
+	if e.audits(t, id, "job_stale") != 1 || e.audits(t, id, "job_retry_queued") != 1 {
+		t.Fatal("stale and retry audits must be written in the same transaction")
+	}
+}
+
+func TestReclaim_ExhaustedRetriesFailTheJobWithTheWorkersCodeAndEndTheRepair(t *testing.T) {
+	e := setup(t)
+	id := e.running(t, 3, 3, 600000, time.Minute, time.Second)
+	requeued, ended, err := e.reclaim(id, &store.Fence{Worker: e.wrk, Attempt: 1}, "internal", "internal")
+	if err != nil || requeued || len(ended) != 1 || ended[0] != id {
+		t.Fatalf("want terminal failure that ends the repair, got requeued=%v ended=%v err=%v", requeued, ended, err)
+	}
+	if s := e.get(t, id); s.Status != "failed" || s.ErrorCode == nil || *s.ErrorCode != "internal" {
+		t.Fatalf("want failed/internal, got %+v", s)
+	}
+	if e.audits(t, id, "job_fail") != 1 {
+		t.Fatal("terminal failure must be audited")
+	}
+}
+
+func TestReclaim_FenceMismatchChangesNothing(t *testing.T) {
+	e := setup(t)
+	id := e.running(t, 0, 3, 600000, time.Minute, time.Second)
+	for name, f := range map[string]store.Fence{"wrong attempt": {Worker: e.wrk, Attempt: 2}, "other worker": {Worker: uuid.New(), Attempt: 1}} {
+		if _, _, err := e.reclaim(id, &f, "internal", "internal"); err == nil {
+			t.Fatalf("%s: a zombie's /fail must be refused", name)
+		}
+		if s := e.get(t, id); s.Status != "running" || s.Retry != 0 {
+			t.Fatalf("%s: state changed: %+v", name, s)
+		}
+	}
+}

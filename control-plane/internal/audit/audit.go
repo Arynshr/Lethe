@@ -66,7 +66,7 @@ var allowed = map[string][]string{
 	StaleAttempt: {"reason", "attempt"}, RevokedTokenUse: {"count", "window_s"}, InvalidResult: {"attempt", "reason"},
 	BootstrapAdmin: {}, RateLimitTrip: {"route", "count", "window_s"}, AdmissionRejection: {"backend_type"},
 	StrategyRegister: {}, StrategyEnable: {}, StrategyDisable: {}, ManifestConflict: {},
-	JobStale: {"attempt"}, JobRetryQueued: {"attempt"}, MaxRuntimeKill: {"attempt"},
+	JobStale: {"attempt", "code"}, JobRetryQueued: {"attempt"}, MaxRuntimeKill: {"attempt"},
 	// Counts and enums only: never sample IDs, reasons or emails (SEC-LOG-07, SEC-DATA-10).
 	RepairCreate: {"type", "required_guarantee", "id_count", "backend_type"}, RepairCancel: {"from"}, RepairApprove: {"type"},
 	RepairReject: {}, RepairInfeasible: {"code"}, RepairFailed: {"code"}, RepairEvaluated: {},

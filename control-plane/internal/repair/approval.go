@@ -2,6 +2,7 @@ package repair
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,9 @@ func (s *Service) audit(ctx context.Context, q store.Q, a registry.Actor, action
 func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) error {
 	if !a.AtLeast("admin") {
 		return registry.ErrForbidden
+	}
+	if err := s.materializeCandidate(ctx, a, id); err != nil {
+		return err
 	}
 	return s.DB.Tx(ctx, func(q store.Q) error {
 		r, err := store.LockRepair(ctx, q, id)
@@ -86,6 +90,47 @@ func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) e
 		return s.audit(ctx, q, a, audit.ForgetApplied, id, map[string]any{"guarantee": *r.Guarantee, "path_taken": deref(r.PathTaken),
 			"forgotten": derefInt(r.Forgotten), "unknown": derefInt(r.Unknown), "already_forgotten": derefInt(r.AlreadyForgotten)})
 	})
+}
+
+// materializeCandidate creates the candidate dataset version's object (a derived version needs its own unique key for
+// the same data) immediately before approval, outside the approval transaction: in hosted mode the copy is an
+// object-store call, which must never run inside a DB transaction (SEC-DB-04). It only runs when the approval could
+// succeed (forget, pending approval, a different approver, base unmoved) so refused approvals leave nothing behind; the
+// locked transaction below remains the only authority and re-validates everything. The key is deterministic per repair
+// and the copy idempotent, so repeated attempts reuse one object.
+func (s *Service) materializeCandidate(ctx context.Context, a registry.Actor, id uuid.UUID) error {
+	pool := s.DB.Pool()
+	r, err := store.GetRepair(ctx, pool, id)
+	if err != nil {
+		return err
+	}
+	if r.Type != "forget" || r.Status != policy.StPendingApproval || r.RequestedBy == a.ID ||
+		r.CandidateDatasetID == nil || r.BaseDatasetVersionID == nil {
+		return nil
+	}
+	cur, err := store.ModelCurrentVersion(ctx, pool, r.TargetModelID)
+	if err != nil {
+		return err
+	}
+	base, err := store.GetDatasetVersionFull(ctx, pool, *r.BaseDatasetVersionID)
+	if err != nil {
+		return err
+	}
+	head, err := store.DatasetHeadID(ctx, pool, base.DatasetID)
+	if err != nil {
+		return err
+	}
+	if cur == nil || *cur != r.BaseModelVersionID || head == nil || *head != base.ID {
+		return nil // base moved: the transaction answers 409 base_moved; no object is created for a doomed approval
+	}
+	cand, err := store.GetDatasetVersionFull(ctx, pool, *r.CandidateDatasetID)
+	if err != nil {
+		return err
+	}
+	if s.FS == nil {
+		return errors.New("candidate object backend unavailable") // fail closed
+	}
+	return s.FS.Alias(base.Key, cand.Key, []string{"datasets"})
 }
 
 // Reject discards the candidates; the decision is final (admin).

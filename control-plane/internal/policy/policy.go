@@ -11,12 +11,13 @@ import (
 
 // Sentinel errors, mapped centrally by the API.
 var (
-	ErrIndeterminate = errors.New("policy indeterminate") // → policy_indeterminate
-	ErrDenied        = errors.New("policy denied")        // → policy_denied
-	ErrBaseMoved     = errors.New("base moved")           // → base_moved
-	ErrSelfApproval  = errors.New("self approval")        // → forbidden (SEC-AUTHZ-04)
-	ErrNotPending    = errors.New("not pending approval") // → conflict
-	ErrNoStrategy    = errors.New("no eligible strategy") // → no_eligible_strategy
+	ErrIndeterminate = errors.New("policy indeterminate")                 // → policy_indeterminate
+	ErrDenied        = errors.New("policy denied")                        // → policy_denied
+	ErrBaseMoved     = errors.New("base moved")                           // → base_moved
+	ErrSelfApproval  = errors.New("self approval")                        // → forbidden (SEC-AUTHZ-04)
+	ErrNotPending    = errors.New("not pending approval")                 // → conflict
+	ErrNoStrategy    = errors.New("no eligible strategy")                 // → no_eligible_strategy
+	ErrCountMismatch = errors.New("plan counts do not match the request") // → plan denied (count_mismatch)
 )
 
 // Guarantee mirrors contracts/enums.json.
@@ -140,6 +141,7 @@ const (
 	CodePathNotAllowed   = "path_not_allowed"
 	CodeGuaranteeUnmet   = "guarantee_unmet"
 	CodeIndeterminate    = "policy_indeterminate"
+	CodeCountMismatch    = "count_mismatch"
 )
 
 // PlanInput is what /plan reports plus what the server stored; counts only (SEC-DATA-10).
@@ -156,6 +158,20 @@ type PlanDecision struct {
 	Outcome   Outcome
 	Code      string
 	Guarantee Guarantee
+}
+
+// CheckCounts reconciles the worker's classification of the forget set with what the request submitted:
+// unknown + already_forgotten + forgotten must equal the unique ID count stored at creation. The server cannot verify
+// the split itself (it never reads dataset rows), but a worker can no longer report a partial classification and still
+// earn a guarantee. A missing submitted count or a negative count is indeterminate; a sum mismatch is its own error.
+func CheckCounts(submitted *int, unknown, alreadyForgotten, forgotten int) error {
+	if submitted == nil || *submitted < 1 || unknown < 0 || alreadyForgotten < 0 || forgotten < 0 {
+		return ErrIndeterminate
+	}
+	if unknown+alreadyForgotten+forgotten != *submitted { // each term is bounded by the caller; no overflow
+		return ErrCountMismatch
+	}
+	return nil
 }
 
 // DecidePlan applies the plan policy. Any error means indeterminate and the caller must deny.
