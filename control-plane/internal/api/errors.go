@@ -27,7 +27,7 @@ var messages = map[string]string{
 	"invalid_credentials": "invalid credentials", "unauthorized": "authentication required", "forbidden": "not allowed",
 	"not_found": "not found", "method_not_allowed": "method not allowed", "validation_failed": "request validation failed",
 	"unsupported_media_type": "unsupported media type", "payload_too_large": "payload too large", "conflict": "conflict",
-	"stale_attempt": "stale attempt", "hardware_unavailable": "no eligible worker for the required hardware",
+	"stale_attempt": "stale attempt", "hardware_unavailable": "external hardware required: no eligible worker has the required hardware",
 	"rate_limited": "too many requests", "admission_rejected": "admission limit reached, retry later",
 	"service_unavailable": "service unavailable", "internal": "internal error", "unsupported": "unsupported",
 	"invalid_result": "result rejected", "base_moved": "the model's current version changed since this repair was created",

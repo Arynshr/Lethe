@@ -35,14 +35,18 @@ const (
 	RequireExact = "exact"
 )
 
-// unlearnSpec describes what the platform knows about a strategy's unlearn capability. The exact path is
-// a platform constant, not worker-reported, so a worker cannot declare its own path exact (lethe.md §7.5).
+// unlearnSpec describes what the platform knows about a strategy's unlearn capability. The path table (path →
+// guarantee class) is a platform constant, not worker-reported, so a worker cannot declare its own path exact
+// (lethe.md §7.5, ADR-0004 §1). A strategy with no entry here is not unlearn-capable: enabling one requires its
+// entry first. Any path absent from a known strategy's table is denied, never guessed.
 type unlearnSpec struct {
-	exactPath string
-	minVer    [3]int
+	paths  map[string]Guarantee
+	minVer [3]int
 }
 
-var unlearnStrategies = map[string]unlearnSpec{"sisa": {exactPath: "sisa_unlearn", minVer: [3]int{1, 1, 0}}}
+var unlearnStrategies = map[string]unlearnSpec{
+	"sisa": {paths: map[string]Guarantee{"sisa_unlearn": Exact}, minVer: [3]int{1, 1, 0}},
+}
 
 // ParseVersion parses MAJOR.MINOR.PATCH (each ≤ 4 digits).
 func ParseVersion(s string) ([3]int, bool) {
@@ -81,10 +85,20 @@ func SupportsUnlearn(name, version string) bool {
 	return ok && vok && !less(v, sp.minVer)
 }
 
-// ExactPath returns the strategy's declared exact path.
-func ExactPath(name string) (string, bool) {
+// PathClass returns the platform-declared guarantee class of a strategy's path. ok is false when the strategy or
+// the path is unknown (callers deny or treat as indeterminate; never guess a class).
+func PathClass(name, path string) (Guarantee, bool) {
 	sp, ok := unlearnStrategies[name]
-	return sp.exactPath, ok
+	if !ok {
+		return "", false
+	}
+	g, ok := sp.paths[path]
+	return g, ok
+}
+
+func knownStrategy(name string) bool {
+	_, ok := unlearnStrategies[name]
+	return ok
 }
 
 // Candidate is an enabled, registered strategy considered for a request.
@@ -179,11 +193,11 @@ func DecidePlan(in PlanInput) (PlanDecision, error) {
 	if in.Forgotten < 0 || in.AlreadyForgotten < 0 || in.Unknown < 0 || (in.Required != RequireAny && in.Required != RequireExact) {
 		return PlanDecision{}, ErrIndeterminate
 	}
-	exactPath, ok := ExactPath(in.Strategy)
-	if !ok {
+	if !knownStrategy(in.Strategy) {
 		return PlanDecision{}, ErrIndeterminate
 	}
-	if in.Path != exactPath { // no approximate paths ship in Phase 2; unknown paths are denied, never guessed
+	class, ok := PathClass(in.Strategy, in.Path)
+	if !ok { // unknown paths are denied, never guessed
 		return PlanDecision{Outcome: Deny, Code: CodePathNotAllowed}, nil
 	}
 	if in.Forgotten == 0 && in.AlreadyForgotten == 0 {
@@ -192,8 +206,8 @@ func DecidePlan(in PlanInput) (PlanDecision, error) {
 	if in.Forgotten == 0 {
 		return PlanDecision{Outcome: Infeasible, Code: CodeAlreadyForgotten}, nil
 	}
-	g := Approximate
-	if in.ManifestExact && in.Path == exactPath {
+	g := Approximate // the manifest can only downgrade a path's class, never upgrade it
+	if in.ManifestExact && class == Exact {
 		g = Exact
 	}
 	if in.Required == RequireExact && g != Exact {
@@ -202,12 +216,13 @@ func DecidePlan(in PlanInput) (PlanDecision, error) {
 	return PlanDecision{Outcome: Allow, Guarantee: g}, nil
 }
 
-// DeriveGuarantee implements the exactness rule (lethe.md §7.5): exact only if (1) the manifest declares it,
-// (2) the executed path is the strategy's declared exact path and equals the planned one, (3) the plan was
-// allowed, and (4) the worker verified the exclusion superset. Anything else is approximate; never upgraded.
+// DeriveGuarantee implements the exactness rule (lethe.md §7.5, ADR-0004 §1): exact only if (1) the manifest
+// declares it, (2) the executed path equals the planned path and its platform class is exact, (3) the plan was
+// allowed, and (4) the worker attested the exclusion superset. Anything else is approximate; never upgraded.
+// "Exact" means exact per declared path, attested by the worker, not independently proven.
 func DeriveGuarantee(strategy string, manifestExact bool, plannedPath, executedPath string, planAllowed, exclusionVerified bool) Guarantee {
-	exactPath, ok := ExactPath(strategy)
-	if ok && manifestExact && planAllowed && exclusionVerified && plannedPath == executedPath && executedPath == exactPath {
+	class, ok := PathClass(strategy, executedPath)
+	if ok && class == Exact && manifestExact && planAllowed && exclusionVerified && plannedPath == executedPath {
 		return Exact
 	}
 	return Approximate

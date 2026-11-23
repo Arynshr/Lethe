@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ type Deps struct {
 	Log       *slog.Logger
 	Contracts contracts.Enums
 	Now       func() time.Time
+	UI        fs.FS // optional embedded SPA (frontend/dist); nil disables UI serving
 }
 
 type app struct {
@@ -165,6 +167,11 @@ func (a *app) rateLimited(c *fiber.Ctx, r Route) {
 
 // notFound answers 405 (with Allow) when the path exists under other methods, else 404 (SEC-API-13).
 func (a *app) notFound(c *fiber.Ctx) error {
+	if (c.Method() == fiber.MethodGet || c.Method() == fiber.MethodHead) && !isAPIPath(c.Path()) {
+		if handled, err := a.serveUI(c); handled || err != nil {
+			return err
+		}
+	}
 	var allow []string
 	for _, r := range a.routes {
 		if pathMatches(r.Path, c.Path()) {

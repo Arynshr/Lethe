@@ -1,6 +1,6 @@
-# ADR-0003 — Phase 2 review fixes (proposed, awaiting human approval)
+# ADR-0003 — Phase 2 review fixes (accepted)
 
-Status: **proposed**. Items 1–2 touch contracts/schema and are stop-and-ask under `instructions.md` §16.
+Status: **accepted** (human-approved). Items 1–2 touch contracts/schema and are stop-and-ask under `instructions.md` §16.
 
 ## Decisions
 1. **Worker failure retryability is a server-side contract.** `contracts/enums.json` gains `worker_fail_codes`; only
@@ -21,5 +21,11 @@ Status: **proposed**. Items 1–2 touch contracts/schema and are stop-and-ask un
 6. **Worker workdirs** are per `(job, attempt)`, created inside the cleanup `try`; startup sweeps leftovers; the loop
    survives any per-job error.
 
-## Not done here
-Evaluation thresholds in `configs/*.yaml`, the SPA approval screen, and the human approval of ADR-0002 remain open.
+## Validation notes (added on acceptance)
+- Item 2: split counts are worker-attested; the server only checks the sum. Accepted compromised-worker residual; the
+  platform evaluation and approval gate are the compensating controls.
+- Item 4: the orphan-object residual needs a `datasets/` lifecycle entry in `deploy/README.md` before hosted use.
+- Item 1: `internal` is the only retryable worker code; any new code defaults to non-retryable.
+
+## Moved to ADR-0004
+Evaluation thresholds (`configs/*.yaml`), SPA approval screen, evaluation views, exactness-rule amendment.

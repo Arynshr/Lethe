@@ -175,3 +175,54 @@ func TestAdvise_MissingMetricsNeverPass(t *testing.T) {
 		t.Errorf("unexpected advisories: %+v", got)
 	}
 }
+
+// withPathTable temporarily extends the platform table to exercise approximate-class paths (ADR-0004 §1).
+func withPathTable(t *testing.T, name string, paths map[string]Guarantee) {
+	t.Helper()
+	prev, had := unlearnStrategies[name]
+	unlearnStrategies[name] = unlearnSpec{paths: paths, minVer: [3]int{1, 0, 0}}
+	t.Cleanup(func() {
+		if had {
+			unlearnStrategies[name] = prev
+			return
+		}
+		delete(unlearnStrategies, name)
+	})
+}
+
+func TestApproximatePath_NeverMeetsExactRequirement(t *testing.T) {
+	withPathTable(t, "fallbacky", map[string]Guarantee{"fast_path": Approximate, "full_path": Exact})
+	in := PlanInput{Strategy: "fallbacky", ManifestExact: true, Required: RequireAny, Path: "fast_path", Forgotten: 1}
+	d, err := DecidePlan(in)
+	if err != nil || d.Outcome != Allow || d.Guarantee != Approximate {
+		t.Fatalf("approximate path under any: %+v %v", d, err)
+	}
+	in.Required = RequireExact
+	if d, err = DecidePlan(in); err != nil || d.Outcome != Deny || d.Code != CodeGuaranteeUnmet {
+		t.Fatalf("approximate path must not satisfy exact: %+v %v", d, err)
+	}
+	in.Path = "full_path"
+	if d, err = DecidePlan(in); err != nil || d.Outcome != Allow || d.Guarantee != Exact {
+		t.Fatalf("exact-class path with exact manifest: %+v %v", d, err)
+	}
+	if DeriveGuarantee("fallbacky", true, "fast_path", "fast_path", true, true) != Approximate {
+		t.Fatal("approximate-class path must derive approximate")
+	}
+	if DeriveGuarantee("fallbacky", true, "full_path", "fast_path", true, true) != Approximate {
+		t.Fatal("fallback after an exact plan must derive approximate")
+	}
+}
+
+func TestStubStrategies_NotUnlearnCapable(t *testing.T) {
+	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain"} {
+		if SupportsUnlearn(n, "0.1.0") {
+			t.Errorf("%s has no path-table entry and must not be selectable", n)
+		}
+		if _, err := DecidePlan(PlanInput{Strategy: n, Required: RequireAny, Path: "x", Forgotten: 1}); !errors.Is(err, ErrIndeterminate) {
+			t.Errorf("%s: unknown strategy must be indeterminate, got %v", n, err)
+		}
+	}
+	if d, err := DecidePlan(PlanInput{Strategy: "sisa", ManifestExact: true, Required: RequireAny, Path: "nope", Forgotten: 1}); err != nil || d.Code != CodePathNotAllowed {
+		t.Fatalf("unknown path on known strategy: %+v %v", d, err)
+	}
+}

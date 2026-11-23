@@ -23,6 +23,7 @@ import (
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/workerapi"
+	"lethe/frontend"
 )
 
 const (
@@ -166,7 +167,12 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	sched := &scheduler.Pull{Limit: cfg.AdmissionLimit, MaxRuntime: cfg.MaxRuntimeMs, SeenWithin: 5 * time.Minute}
 	agg := audit.NewAggregator(time.Minute, time.Now)
 	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New}
-	deps := api.Deps{Cfg: cfg, DB: db, Log: log, Contracts: enums, Now: time.Now, Agg: agg,
+	ui, err := frontend.FS()
+	if err != nil {
+		log.Error("boot.refused", "code", "ui_embed_failed")
+		return exitConfig
+	}
+	deps := api.Deps{UI: ui, Cfg: cfg, DB: db, Log: log, Contracts: enums, Now: time.Now, Agg: agg,
 		Auth:   &auth.Service{Tokens: tok, Hasher: h, Throttle: auth.NewThrottle(time.Now), DB: db},
 		Reg:    &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1024, JobEnded: rs.OnJobEnded},
 		Repair: rs,
