@@ -20,6 +20,30 @@ MAX_FEATURES = 1024
 _SERIES_TERMS = 100
 
 
+def bounded(x: NDArray[np.floating]) -> NDArray[np.floating]:
+    """Deterministic stride subsample so an oversized reference still fits MAX_SAMPLES (no RNG, reproducible)."""
+    n = int(x.shape[0])
+    if n <= MAX_SAMPLES:
+        return x
+    return x[:: -(-n // MAX_SAMPLES)]
+
+
+def load_batch(data: bytes) -> NDArray[np.float32]:
+    """Parse an uploaded drift batch (safetensors, tensor X, optional y). Checksum is verified by the caller first."""
+    from safetensors.numpy import load  # local import keeps this module importable without the wheel
+
+    try:
+        t = load(data)
+    except Exception as e:  # noqa: BLE001 - parser errors are untrusted-input failures
+        raise InvalidResultError("batch is not valid safetensors") from e
+    if set(t) not in ({"X"}, {"X", "y"}):
+        raise InvalidResultError("batch needs tensor X and optionally y")
+    x = t["X"]
+    if x.dtype != np.float32 or x.ndim != 2:
+        raise InvalidResultError("batch tensor has wrong dtype or shape")
+    return x
+
+
 @dataclass(frozen=True)
 class DriftResult:
     """score = max per-feature KS statistic in [0, 1]; p_value is corrected; triggered = p_value < alpha."""

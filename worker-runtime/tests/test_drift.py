@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from lethe_worker.drift import MIN_SAMPLES, ks_drift
+from lethe_worker.drift import MAX_SAMPLES, MIN_SAMPLES, bounded, ks_drift, load_batch
 from lethe_worker.errors import InvalidResultError
 
 
@@ -55,3 +55,26 @@ def test_alpha_out_of_range_is_rejected(alpha: float) -> None:
     r = _rng()
     with pytest.raises(InvalidResultError):
         ks_drift(r.normal(size=(100, 1)), r.normal(size=(100, 1)), alpha=alpha)
+
+
+def test_bounded_is_identity_below_cap_and_deterministic_above() -> None:
+    small = np.zeros((10, 2), dtype=np.float32)
+    assert bounded(small) is small
+    big = np.arange((MAX_SAMPLES + 5) * 2, dtype=np.float32).reshape(-1, 2)
+    out = bounded(big)
+    assert out.shape[0] <= MAX_SAMPLES and np.array_equal(out, bounded(big))
+
+
+def test_load_batch_accepts_x_only_and_rejects_other_shapes() -> None:
+    from safetensors.numpy import save
+
+    ok = save({"X": np.zeros((40, 3), dtype=np.float32)})
+    assert load_batch(ok).shape == (40, 3)
+    for bad in (
+        save({"X": np.zeros((40, 3), dtype=np.float64)}),
+        save({"X": np.zeros(40, dtype=np.float32)}),
+        save({"Z": np.zeros((40, 3), dtype=np.float32)}),
+        b"not safetensors",
+    ):
+        with pytest.raises(InvalidResultError):
+            load_batch(bad)

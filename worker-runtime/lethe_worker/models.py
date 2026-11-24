@@ -131,3 +131,18 @@ class EvaluateSpec(_Wire):
     slots: Annotated[list[Slot], Field(max_length=0)]
     checkpoint_prefix: str
     seed: int
+
+
+class DriftSpec(_Wire):
+    """`drift_check.v1`: KS of the head-dataset reference against an uploaded batch; metrics only, no output slots."""
+
+    kind: Literal["drift_check"]
+    project_id: UUID
+    model_id: UUID
+    base_model_version_id: UUID
+    dataset_version_id: UUID
+    dataset: DatasetRef
+    batch: ArtifactRef
+    alpha: Annotated[float, Field(gt=0.0, lt=1.0)]
+    slots: Annotated[list[Slot], Field(max_length=0)]
+    checkpoint_prefix: str
