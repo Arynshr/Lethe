@@ -2,6 +2,7 @@
   "name": "sisa",
   "version": "1.1.0",
   "api_version": "v1",
+  "manifest_schema_version": "v2",
   "min_hardware": "cpu",
   "exact_unlearning": true,
   "supported_metrics": [
@@ -16,6 +17,12 @@
   ],
   "max_state_bytes": 16777216,
   "max_runtime_ms": 3600000,
+  "compatible_templates": ["logreg_softmax@1", "mlp_small@1"],
+  "compatible_training_modes": ["sisa"],
+  "max_parameter_count": 20000,
+  "parameter_schema": {
+    "shards": {"type": "integer", "minimum": 2, "maximum": 8, "default": 4}
+  },
   "job_spec_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "oneOf": [

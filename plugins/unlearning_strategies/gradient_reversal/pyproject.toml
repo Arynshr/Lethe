@@ -1,9 +1,12 @@
 [project]
 name = "lethe-gradient-reversal"
-version = "0.1.0"
-description = "gradient ascent on the forget set (stub)"
+version = "1.0.0"
+description = "bounded gradient ascent on the forget set"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["lethe-unlearning-numpy"]
+
+[tool.uv.sources]
+lethe-unlearning-numpy = { path = "../common", editable = true }
 
 [project.entry-points."lethe.strategies"]
 gradient_reversal = "lethe_gradient_reversal.strategy:GradientReversal"

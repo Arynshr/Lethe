@@ -2,7 +2,8 @@
 
 Exactness (lethe.md §7.5): forgetting retrains every shard containing a forgotten sample from scratch on
 exclusion-filtered data; unaffected shards stay bit-identical. Phase 1 ships sharded training with per-shard
-checkpoints (resume after a crash) and the exact `unlearn` primitive; Phase 2 (1.1.0) wires it into repair jobs: kept rows come from ctx.read_dataset
+checkpoints (resume after a crash) and the exact `unlearn` primitive. Phase 2 (1.1.0) wires it into repair jobs:
+kept rows come from ctx.read_dataset
 (DataReader, exclusion always applied) with their ORIGINAL positions, so shard membership never changes.
 """
 
@@ -14,7 +15,6 @@ from typing import Any, cast
 
 import numpy as np
 from safetensors.numpy import load, save
-from sklearn.linear_model import LogisticRegression
 
 MAX_ROWS = 1_000_000
 MAX_COLS = 1024
@@ -59,12 +59,30 @@ def fit_shard(
     ys = y[idx]
     if not np.array_equal(np.unique(ys), classes):
         raise StrategyInputError("every shard must contain every class")
-    clf = LogisticRegression(max_iter=max_iter, random_state=seed)
-    clf.fit(x[idx], ys)
-    return (
-        np.ascontiguousarray(clf.coef_, dtype=np.float32),
-        np.ascontiguousarray(clf.intercept_, dtype=np.float32),
-    )
+    del seed  # zero initialization and fixed row order are deterministic
+    xb = np.asarray(x[idx], dtype=np.float64)
+    epochs = min(max_iter, 50)
+    if len(classes) == 2:
+        w = np.zeros((1, x.shape[1]), dtype=np.float64)
+        b = np.zeros(1, dtype=np.float64)
+        target = (ys == classes[1]).astype(np.float64)
+        for _ in range(epochs):
+            score = np.clip(xb @ w[0] + b[0], -60.0, 60.0)
+            delta = 1.0 / (1.0 + np.exp(-score)) - target
+            w[0] -= 0.1 * (delta @ xb / len(xb) + 0.0001 * w[0])
+            b[0] -= 0.1 * delta.mean()
+    else:
+        w = np.zeros((len(classes), x.shape[1]), dtype=np.float64)
+        b = np.zeros(len(classes), dtype=np.float64)
+        target = np.searchsorted(classes, ys)
+        for _ in range(epochs):
+            scores = xb @ w.T + b
+            exp = np.exp(np.clip(scores - scores.max(axis=1, keepdims=True), -60.0, 0.0))
+            delta = exp / exp.sum(axis=1, keepdims=True)
+            delta[np.arange(len(xb)), target] -= 1.0
+            w -= 0.1 * (delta.T @ xb / len(xb) + 0.0001 * w)
+            b -= 0.1 * delta.mean(axis=0)
+    return np.ascontiguousarray(w, dtype=np.float32), np.ascontiguousarray(b, dtype=np.float32)
 
 
 def pack_state(
@@ -152,6 +170,66 @@ def predict(coefs: list[np.ndarray], intercepts: list[np.ndarray], classes: np.n
     return classes[np.argmax(scores, axis=1)]
 
 
+def fit_mlp_shard(
+    x: np.ndarray,
+    y: np.ndarray,
+    idx: np.ndarray,
+    *,
+    seed: int,
+    epochs: int,
+    batch_size: int,
+    learning_rate: float,
+    l2: float,
+    hidden_units: int,
+    classes: np.ndarray,
+) -> dict[str, np.ndarray]:
+    ys, xb = y[idx], np.asarray(x[idx], dtype=np.float64)
+    if not np.array_equal(np.unique(ys), classes):
+        raise StrategyInputError("every shard must contain every class")
+    rng = np.random.default_rng(seed)
+    w1 = rng.normal(0.0, np.sqrt(2.0 / x.shape[1]), (x.shape[1], hidden_units))
+    b1 = np.zeros(hidden_units, dtype=np.float64)
+    w2 = rng.normal(0.0, np.sqrt(2.0 / hidden_units), (hidden_units, len(classes)))
+    b2 = np.zeros(len(classes), dtype=np.float64)
+    target = np.searchsorted(classes, ys)
+    for _ in range(min(epochs, 50)):
+        for start in range(0, len(idx), batch_size):
+            batch = np.arange(start, min(start + batch_size, len(idx)))
+            z1 = xb[batch] @ w1 + b1
+            hidden = np.maximum(z1, 0.0)
+            scores = hidden @ w2 + b2
+            exp = np.exp(np.clip(scores - scores.max(axis=1, keepdims=True), -60.0, 0.0))
+            delta2 = exp / exp.sum(axis=1, keepdims=True)
+            delta2[np.arange(len(batch)), target[batch]] -= 1.0
+            delta2 /= len(batch)
+            grad_w2, grad_b2 = hidden.T @ delta2 + l2 * w2, delta2.sum(axis=0)
+            delta1 = (delta2 @ w2.T) * (z1 > 0.0)
+            w1 -= learning_rate * (xb[batch].T @ delta1 + l2 * w1)
+            b1 -= learning_rate * delta1.sum(axis=0)
+            w2 -= learning_rate * grad_w2
+            b2 -= learning_rate * grad_b2
+    return {
+        name: np.ascontiguousarray(value, dtype=np.float32)
+        for name, value in {"w1": w1, "b1": b1, "w2": w2, "b2": b2}.items()
+    }
+
+
+def pack_mlp(models: list[dict[str, np.ndarray]], classes: np.ndarray, meta: dict[str, str]) -> bytes:
+    tensors = {name: np.stack([model[name] for model in models]) for name in ("w1", "b1", "w2", "b2")}
+    tensors["classes"] = np.ascontiguousarray(classes, dtype=np.int64)
+    return save({name: np.ascontiguousarray(value) for name, value in tensors.items()}, metadata=meta)
+
+
+def predict_mlp(models: list[dict[str, np.ndarray]], classes: np.ndarray, x: np.ndarray) -> np.ndarray:
+    probabilities = []
+    for model in models:
+        hidden = np.maximum(x @ model["w1"] + model["b1"], 0.0)
+        scores = hidden @ model["w2"] + model["b2"]
+        exp = np.exp(np.clip(scores - scores.max(axis=1, keepdims=True), -60.0, 0.0))
+        probabilities.append(exp / exp.sum(axis=1, keepdims=True))
+    return classes[np.argmax(np.mean(probabilities, axis=0), axis=1)]
+
+
 def unlearn(
     x: np.ndarray,
     y: np.ndarray,
@@ -198,7 +276,49 @@ class Sisa:
         so = shard_of(rows.n_original, k, seed)
         local = [np.flatnonzero(so[rows.pos] == i) for i in range(k)]
         classes = np.unique(y)
+        template = str(spec.get("template", {}).get("name", "logreg_softmax"))
+        parameters = spec.get("parameters", {})
         meta = {"seed": str(seed), "max_iter": str(max_iter), "n_original": str(rows.n_original)}
+        if "template" in spec:
+            meta.update(
+                {"template": template, "parameters": json.dumps(parameters, sort_keys=True, separators=(",", ":"))}
+            )
+        if template == "mlp_small":
+            models: list[dict[str, np.ndarray]] = []
+            for i in range(k):
+                ctx.check()
+                models.append(
+                    fit_mlp_shard(
+                        x,
+                        y,
+                        local[i],
+                        seed=seed + i,
+                        epochs=int(parameters.get("epochs", max_iter)),
+                        batch_size=int(parameters.get("batch_size", 128)),
+                        learning_rate=float(parameters.get("learning_rate", 0.05)),
+                        l2=float(parameters.get("l2", 0.0001)),
+                        hidden_units=int(parameters.get("hidden_units", 32)),
+                        classes=classes,
+                    )
+                )
+                ctx.checkpoint(f"shard{i}.safetensors", pack_mlp(models, classes, meta))
+                if delay_ms:
+                    ctx.sleep_ms(delay_ms)
+            art = ctx.write_output("model", pack_mlp(models, classes, meta))
+            acc = float(np.mean(predict_mlp(models, classes, x) == y))
+            return {
+                "path_taken": "sisa_train",
+                "artifacts": [art],
+                "metrics": {
+                    "train_accuracy": acc,
+                    "n_samples": float(len(x)),
+                    "n_features": float(x.shape[1]),
+                    "shards": float(k),
+                    "shards_resumed": 0.0,
+                },
+            }
+        if template != "logreg_softmax":
+            raise StrategyInputError("template is not installed")
         coefs: list[np.ndarray] = []
         intercepts: list[np.ndarray] = []
         prev: bytes | None = ctx.resume_state()
@@ -240,7 +360,61 @@ class Sisa:
             t = load(base)
         except (KeyError, ValueError) as e:
             raise StrategyInputError("base model lacks SISA metadata (train it with strategy 1.1.0)") from e
-        if set(t) != {"coef", "intercept", "classes"} or t["coef"].ndim != 3 or t["coef"].dtype != np.float32:
+        template = meta.get("template", "logreg_softmax")
+        if template == "mlp_small":
+            required = {"w1", "b1", "w2", "b2", "classes"}
+            if set(t) != required or t["w1"].ndim != 3:
+                raise StrategyInputError("base model tensors invalid")
+            classes, k = t["classes"], t["w1"].shape[0]
+            rows = ctx.read_dataset(spec["dataset"])
+            if rows.n_original != n0:
+                raise StrategyInputError("dataset does not match the model's training data")
+            keep = ~np.isin(rows.pos, cls.forgotten_pos)
+            so = shard_of(n0, k, seed)
+            affected = sorted({int(v) for v in so[cls.forgotten_pos]})
+            models = [{name: t[name][i].copy() for name in ("w1", "b1", "w2", "b2")} for i in range(k)]
+            parameters = json.loads(meta.get("parameters", "{}"))
+            for i in affected:
+                idx = np.flatnonzero((so[rows.pos] == i) & keep)
+                models[i] = fit_mlp_shard(
+                    rows.x,
+                    rows.y,
+                    idx,
+                    seed=seed + i,
+                    epochs=int(parameters.get("epochs", max_iter)),
+                    batch_size=int(parameters.get("batch_size", 128)),
+                    learning_rate=float(parameters.get("learning_rate", 0.05)),
+                    l2=float(parameters.get("l2", 0.0001)),
+                    hidden_units=int(parameters.get("hidden_units", 32)),
+                    classes=classes,
+                )
+            identical = all(
+                all(np.array_equal(models[i][name], t[name][i]) for name in ("w1", "b1", "w2", "b2"))
+                for i in range(k)
+                if i not in affected
+            )
+            if not identical:
+                raise StrategyInputError("unaffected shard changed")
+            model = ctx.write_output("model", pack_mlp(models, classes, meta))
+            excl = ctx.write_output("exclusion_list", cls.exclusion_json())
+            acc = float(np.mean(predict_mlp(models, classes, rows.x[keep]) == rows.y[keep]))
+            return {
+                "path_taken": "sisa_unlearn",
+                "artifacts": [model, excl],
+                "metrics": {
+                    "train_accuracy": acc,
+                    "shards": float(k),
+                    "affected_shards": float(len(affected)),
+                    "unaffected_shards_identical": 1.0,
+                    "forgotten": float(cls.forgotten),
+                },
+            }
+        if (
+            template != "logreg_softmax"
+            or set(t) != {"coef", "intercept", "classes"}
+            or t["coef"].ndim != 3
+            or t["coef"].dtype != np.float32
+        ):
             raise StrategyInputError("base model tensors invalid")
         coef, icpt, classes = t["coef"], t["intercept"], t["classes"]
         k = coef.shape[0]
@@ -257,7 +431,9 @@ class Sisa:
             idx = np.flatnonzero((so[rows.pos] == i) & keep)
             coefs[i], intercepts[i] = fit_shard(rows.x, rows.y, idx, seed=seed + i, max_iter=max_iter, classes=classes)
         identical = all(
-            np.array_equal(coefs[i], coef[i]) and np.array_equal(intercepts[i], icpt[i]) for i in range(k) if i not in affected
+            np.array_equal(coefs[i], coef[i]) and np.array_equal(intercepts[i], icpt[i])
+            for i in range(k)
+            if i not in affected
         )
         if not identical:
             raise StrategyInputError("unaffected shard changed")

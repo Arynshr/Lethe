@@ -2,7 +2,7 @@
   "name": "fine_tune",
   "version": "0.1.0",
   "api_version": "v1",
-  "min_hardware": "cpu",
+  "min_hardware": "gpu",
   "exact_unlearning": false,
   "supported_metrics": [],
   "max_state_bytes": 16777216,

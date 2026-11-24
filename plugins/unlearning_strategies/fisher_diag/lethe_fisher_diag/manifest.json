@@ -1,0 +1,36 @@
+{
+  "name": "fisher_diag",
+  "version": "1.0.0",
+  "api_version": "v1",
+  "manifest_schema_version": "v2",
+  "min_hardware": "cpu",
+  "exact_unlearning": false,
+  "supported_metrics": ["fisher_samples", "forget_loss", "retain_loss"],
+  "compatible_templates": ["logreg_softmax@1", "mlp_small@1"],
+  "compatible_training_modes": ["standard"],
+  "max_parameter_count": 20000,
+  "parameter_schema": {
+    "fisher_samples": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 1000},
+    "damping": {"type": "number", "minimum": 0.000001, "maximum": 10, "default": 0.01},
+    "scale": {"type": "number", "minimum": 0.000001, "maximum": 1, "default": 0.01},
+    "update_clip": {"type": "number", "minimum": 0.000001, "maximum": 10, "default": 1},
+    "noise": {"type": "number", "minimum": 0, "maximum": 0.01, "default": 0},
+    "seed": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647, "default": 7}
+  },
+  "max_state_bytes": 16777216,
+  "max_runtime_ms": 3600000,
+  "job_spec_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["kind", "strategy", "dataset", "base_model", "id_list", "candidate_dataset", "slots", "checkpoint_prefix"],
+    "properties": {
+      "kind": {"const": "unlearn"},
+      "strategy": {
+        "type": "object",
+        "required": ["name", "version"],
+        "properties": {"name": {"const": "fisher_diag"}, "version": {"const": "1.0.0"}}
+      },
+      "strategy_params": {"type": "object"}
+    }
+  }
+}
