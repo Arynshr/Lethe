@@ -16,6 +16,8 @@ import (
 
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
+	"lethe/control-plane/internal/jobspec"
+	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
@@ -42,9 +44,14 @@ type Service struct {
 	MaxUpload      int64
 	MinUpRate      int64
 	DefaultMaxIter int
+	// JobEnded runs in the same transaction when a job is cancelled, so its repair never outlives it.
+	JobEnded func(ctx context.Context, q store.Q, job uuid.UUID, code string) error
 }
 
 var roleRank = map[string]int{"viewer": 1, "operator": 2, "admin": 3}
+
+// AtLeast reports whether the principal's role is at least `role`.
+func (a Actor) AtLeast(role string) bool { return a.atLeast(role) }
 
 func (a Actor) atLeast(role string) bool {
 	return roleRank[a.Role] >= roleRank[role] && roleRank[role] > 0
@@ -114,6 +121,28 @@ func (s *Service) RevokeWorker(ctx context.Context, a Actor, id uuid.UUID) error
 			return err
 		}
 		return s.audit(ctx, q, a, audit.WorkerRevoke, "worker", id, nil)
+	})
+}
+
+// ListStrategies returns registered strategies (response-safe projection).
+func (s *Service) ListStrategies(ctx context.Context) ([]store.Strategy, error) {
+	return store.ListStrategies(ctx, s.DB.Pool())
+}
+
+// SetStrategyEnabled (admin) enables or disables a registered strategy; audited in the same transaction.
+func (s *Service) SetStrategyEnabled(ctx context.Context, a Actor, id uuid.UUID, enabled bool) error {
+	if !a.atLeast("admin") {
+		return ErrForbidden
+	}
+	action := audit.StrategyDisable
+	if enabled {
+		action = audit.StrategyEnable
+	}
+	return s.DB.Tx(ctx, func(q store.Q) error {
+		if err := store.SetStrategyEnabled(ctx, q, id, enabled); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, action, "strategy", id, nil)
 	})
 }
 
@@ -241,6 +270,27 @@ type ExperimentInput struct {
 	ProjectID, ModelID, DatasetVersionID uuid.UUID
 	Backend                              string
 	Seed, MaxIter                        int
+	StrategyID                           *uuid.UUID // optional: run a registered, enabled strategy (SISA)
+	Shards, ShardDelayMs                 int
+}
+
+func validShards(in ExperimentInput) bool {
+	if in.StrategyID == nil {
+		return in.Shards == 0 && in.ShardDelayMs == 0
+	}
+	return in.Shards >= 2 && in.Shards <= 16 && in.ShardDelayMs >= 0 && in.ShardDelayMs <= 5000
+}
+
+func strategyRef(s *store.StrategyInfo) *queue.StrategyRef {
+	if s == nil {
+		return nil
+	}
+	return &queue.StrategyRef{Name: s.Name, Version: s.Version}
+}
+
+// JobHasCheckpoint exposes only whether a checkpoint exists (never its key).
+func (s *Service) JobHasCheckpoint(ctx context.Context, id uuid.UUID) (bool, error) {
+	return store.JobHasCheckpoint(ctx, s.DB.Pool(), id)
 }
 
 // ExperimentResult is the 202 body.
@@ -256,7 +306,7 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 	if !a.atLeast("operator") {
 		return ExperimentResult{}, ErrForbidden
 	}
-	if in.Backend != "local" && in.Backend != "remote" || in.MaxIter < 1 || in.MaxIter > 1000 {
+	if in.Backend != "local" && in.Backend != "remote" || in.MaxIter < 1 || in.MaxIter > 1000 || !validShards(in) {
 		return ExperimentResult{}, ErrValidation
 	}
 	var res ExperimentResult
@@ -292,13 +342,43 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 		if d.Status != "head" {
 			return store.ErrConflict
 		}
+		var strat *store.StrategyInfo
+		specVersion, hardware := queue.SpecVersionTrain, "cpu"
+		if in.StrategyID != nil {
+			si, err := store.GetStrategy(ctx, q, *in.StrategyID)
+			if errors.Is(err, store.ErrNotFound) || err == nil && !si.Enabled {
+				return ErrValidation // unknown or disabled strategy (SEC-WRK-08)
+			}
+			if err != nil {
+				return err
+			}
+			strat, specVersion, hardware = &si, queue.SpecVersionSISATrain, si.MinHardware
+			// Order (ADR-0004): hardware 422 first so the missing capability is named (lethe.md §9.6), then the
+			// platform train-capability allowlist, then spec validation. Fail closed on every step.
+			if hardware == "gpu" {
+				n, err := s.Sched.GPUWorkers(ctx, q, in.Backend)
+				if err != nil {
+					return err
+				}
+				if n == 0 {
+					return scheduler.ErrHardwareUnavailable
+				}
+			}
+			if !policy.SupportsTrain(si.Name, si.Version) {
+				return ErrValidation
+			}
+		}
 		jobID, slot := uuid.New(), uuid.New()
 		spec, err := json.Marshal(queue.Spec{Kind: "train", ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID,
 			Dataset:          queue.DatasetRef{Key: d.Key, Checksum: d.Checksum, SizeBytes: d.SizeBytes},
 			Slots:            []queue.Slot{{SlotID: slot, Kind: "model", Key: "models/" + in.ModelID.String() + "/" + slot.String() + "/model.safetensors"}},
-			CheckpointPrefix: "checkpoints/" + jobID.String(), Params: queue.TrainParams{Seed: in.Seed, MaxIter: in.MaxIter}})
+			CheckpointPrefix: "checkpoints/" + jobID.String(), Params: queue.TrainParams{Seed: in.Seed, MaxIter: in.MaxIter, Shards: in.Shards, ShardDelayMs: in.ShardDelayMs},
+			Strategy: strategyRef(strat)})
 		if err != nil {
 			return err
+		}
+		if strat != nil && jobspec.Validate(strat.Schema, spec) != nil {
+			return ErrValidation // bad specs go back to the requester, never to a worker
 		}
 		dedup := "exp:" + jobID.String()
 		if idemKey != "" {
@@ -306,7 +386,7 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 			dedup = "exp:" + hex.EncodeToString(h[:])
 		}
 		id, existing, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID, DedupKey: dedup, Type: "train",
-			Backend: in.Backend, Hardware: "cpu", Spec: spec, SpecVersion: queue.SpecVersionTrain})
+			Backend: in.Backend, Hardware: hardware, Spec: spec, SpecVersion: specVersion})
 		if err != nil {
 			return err
 		}
@@ -317,6 +397,11 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 			}
 			res = ExperimentResult{ExperimentID: exp, JobID: id, Status: "queued", Replayed: true}
 			return nil
+		}
+		if strat != nil {
+			if err := store.SetJobStrategy(ctx, q, id, strat.ID); err != nil {
+				return err
+			}
 		}
 		exp := uuid.New()
 		if err := store.InsertExperiment(ctx, q, exp, in.ProjectID, in.ModelID, in.DatasetVersionID, id, a.ID); err != nil {
@@ -358,6 +443,11 @@ func (s *Service) CancelJob(ctx context.Context, a Actor, id uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		if s.JobEnded != nil {
+			if err := s.JobEnded(ctx, q, id, "cancelled"); err != nil {
+				return err
+			}
+		}
 		return s.audit(ctx, q, a, audit.JobCancel, "job", id, map[string]any{"from": string(from)})
 	})
 }
@@ -373,4 +463,32 @@ func (s *Service) ListModelVersions(ctx context.Context, model uuid.UUID) ([]sto
 		return nil, err
 	}
 	return store.ListModelVersions(ctx, s.DB.Pool(), model)
+}
+
+// PromoteModelVersion (admin) makes a trained `ready` version current. The promoter must differ from the user who
+// submitted the training job (lethe.md §17.1). Repair candidates are promoted only through approval (SEC-DATA-07).
+func (s *Service) PromoteModelVersion(ctx context.Context, a Actor, id uuid.UUID) error {
+	if !a.atLeast("admin") {
+		return ErrForbidden
+	}
+	return s.DB.Tx(ctx, func(q store.Q) error {
+		v, err := store.GetModelVersionFull(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if _, err := store.LockModelCurrent(ctx, q, v.ModelID); err != nil {
+			return err
+		}
+		creator, err := store.ModelVersionCreator(ctx, q, id)
+		if err != nil {
+			return store.ErrConflict // no provenance → fail closed
+		}
+		if creator == a.ID {
+			return ErrForbidden
+		}
+		if err := store.PromoteModelVersion(ctx, q, v.ModelID, id, "ready"); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, audit.ModelPromote, "model_version", id, nil)
+	})
 }

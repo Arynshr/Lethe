@@ -16,6 +16,8 @@ eggs/
 .eggs/
 lib/
 lib64/
+!frontend/src/lib/
+!frontend/src/lib/**
 parts/
 sdist/
 var/
@@ -229,3 +231,8 @@ __pycache__/
 dist/
 node_modules/
 coverage*
+
+# embedded SPA placeholder so `go build` works before the UI is built
+!frontend/dist/
+frontend/dist/*
+!frontend/dist/.gitkeep

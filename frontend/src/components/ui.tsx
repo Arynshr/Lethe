@@ -1,0 +1,74 @@
+import { useState, type ReactNode } from "react";
+import type { ApiError } from "../api/client";
+import { label } from "../lib/format";
+
+type Tone = "ok" | "warn" | "bad" | "info" | "";
+const TONES = new Map<string, Tone>(Object.entries({
+  succeeded: "ok", completed: "ok", current: "ok", ready: "ok", enabled: "ok", exact: "ok",
+  running: "info", evaluating: "info", queued: "", pending: "", strategy_selected: "info", candidate: "info",
+  pending_approval: "warn", stale: "warn", approximate: "warn",
+  failed: "bad", rejected: "bad", infeasible: "bad", cancelled: "", superseded: "", disabled: "",
+}));
+
+export function Status({ value }: { value: string }) {
+  return <span className={`badge ${TONES.get(value) ?? ""}`}>{label(value)}</span>;
+}
+
+/** Stored guarantee, verbatim; approximate gets a visible solid badge (SEC-UI-08). */
+export function Guarantee({ value }: { value: string | null }) {
+  if (!value) return <span className="muted">—</span>;
+  return <span className={`badge ${value === "exact" ? "ok" : "warn solid"}`}>{value}</span>;
+}
+
+export function Btn(p: { children: ReactNode; onClick?: () => void; kind?: "primary" | "danger" | "ghost"; disabled?: boolean; type?: "button" | "submit" }) {
+  return <button type={p.type ?? "button"} className={`btn ${p.kind ?? ""}`} onClick={p.onClick} disabled={p.disabled}>{p.children}</button>;
+}
+
+export function PageHead({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
+  return (
+    <div className="head">
+      <div><h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
+      <div className="row">{children}</div>
+    </div>
+  );
+}
+
+/** Errors show code + safe message only (SEC-UI-10). */
+export function ErrorNote({ error }: { error: ApiError | null }) {
+  if (!error) return null;
+  return (
+    <div className="notice bad" role="alert">
+      <span className="mono">{error.code}</span> — {error.message}
+      {error.requestId && <span className="mono muted"> · {error.requestId.slice(0, 8)}</span>}
+    </div>
+  );
+}
+
+export function Empty({ children }: { children: ReactNode }) { return <div className="empty">{children}</div>; }
+
+export function Table({ head, children }: { head: string[]; children: ReactNode }) {
+  return (
+    <div className="wrap">
+      <table className="table">
+        <thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}
+
+export function Field({ label: l, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return <div className="field"><label>{l}</label>{children}{hint && <span className="hint">{hint}</span>}</div>;
+}
+
+/** Two-step confirm without modals: first click arms, second confirms. */
+export function Confirm({ children, onConfirm, kind, disabled }: { children: ReactNode; onConfirm: () => void; kind?: "primary" | "danger"; disabled?: boolean }) {
+  const [armed, setArmed] = useState(false);
+  if (!armed) return <Btn kind={kind} disabled={disabled} onClick={() => setArmed(true)}>{children}</Btn>;
+  return (
+    <span className="row">
+      <Btn kind={kind} onClick={() => { setArmed(false); onConfirm(); }}>Confirm</Btn>
+      <Btn kind="ghost" onClick={() => setArmed(false)}>Back</Btn>
+    </span>
+  );
+}

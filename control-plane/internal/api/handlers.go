@@ -16,6 +16,7 @@ import (
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/registry"
+	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/workerapi"
@@ -33,6 +34,7 @@ func (a *app) routeTable() []Route {
 	login := &Limit{Max: 20, Window: time.Minute}
 	wl := &Limit{Max: 1200, Window: time.Minute, ByPrincipal: true}
 	up := &Limit{Max: 10, Window: time.Minute, ByPrincipal: true}
+	rc := &Limit{Max: 20, Window: time.Minute, ByPrincipal: true} // repair creation (SEC-API-11)
 	u := func(m, p, role string, cap int64, h fiber.Handler) Route {
 		return Route{Method: m, Path: p, Chain: ChainUser, Role: role, BodyCap: cap, Handler: h}
 	}
@@ -47,6 +49,9 @@ func (a *app) routeTable() []Route {
 		u("POST", "/v1/workers", "admin", capSmall, a.createWorker),
 		u("POST", "/v1/workers/:id/revoke", "admin", capSmall, a.revokeWorker),
 		u("POST", "/v1/workers/:id/rotate", "admin", capSmall, a.rotateWorker),
+		u("GET", "/v1/strategies", "viewer", 0, a.listStrategies),
+		u("POST", "/v1/strategies/:id/enable", "admin", capSmall, a.setStrategy(true)),
+		u("POST", "/v1/strategies/:id/disable", "admin", capSmall, a.setStrategy(false)),
 		u("POST", "/v1/projects", "operator", capSmall, a.createProject),
 		u("GET", "/v1/projects", "viewer", 0, a.listProjects),
 		u("POST", "/v1/datasets", "operator", capSmall, a.createDataset),
@@ -58,11 +63,20 @@ func (a *app) routeTable() []Route {
 		u("GET", "/v1/models/:id/versions", "viewer", 0, a.listModelVersions),
 		u("GET", "/v1/model-versions/:id", "viewer", 0, a.getModelVersion),
 		u("POST", "/v1/experiments", "operator", capJSON, a.createExperiment),
+		{Method: "POST", Path: "/v1/repair-requests", Chain: ChainUser, Role: "operator", BodyCap: repair.BodyCap, Limit: rc, Handler: a.createRepair},
+		u("GET", "/v1/repair-requests", "viewer", 0, a.listRepairs),
+		u("GET", "/v1/repair-requests/:id", "viewer", 0, a.getRepair),
+		u("POST", "/v1/repair-requests/:id/approve", "admin", capSmall, a.approveRepair),
+		u("POST", "/v1/repair-requests/:id/reject", "admin", capSmall, a.rejectRepair),
+		u("POST", "/v1/repair-requests/:id/cancel", "operator", capSmall, a.cancelRepair),
+		u("POST", "/v1/model-versions/:id/promote", "admin", capSmall, a.promoteModelVersion),
 		u("GET", "/v1/jobs", "viewer", 0, a.listJobs),
 		u("GET", "/v1/jobs/:id", "viewer", 0, a.getJob),
 		u("POST", "/v1/jobs/:id/cancel", "operator", capSmall, a.cancelJob),
 		u("GET", "/v1/audit-logs", "viewer", 0, a.listAudit),
 		w("/v1/worker/claim", a.claim),
+		w("/v1/worker/strategies", a.registerStrategies),
+		w("/v1/worker/jobs/:id/plan", a.plan),
 		w("/v1/worker/jobs/:id/heartbeat", a.heartbeat),
 		w("/v1/worker/jobs/:id/complete", a.complete),
 		w("/v1/worker/jobs/:id/fail", a.fail),
@@ -352,13 +366,16 @@ func (a *app) getModelVersion(c *fiber.Ctx) error {
 
 func (a *app) createExperiment(c *fiber.Ctx) error {
 	var in struct {
-		ProjectID        uuid.UUID `json:"project_id"`
-		ModelID          uuid.UUID `json:"model_id"`
-		DatasetVersionID uuid.UUID `json:"dataset_version_id"`
-		BackendType      string    `json:"backend_type"`
+		ProjectID        uuid.UUID  `json:"project_id"`
+		ModelID          uuid.UUID  `json:"model_id"`
+		DatasetVersionID uuid.UUID  `json:"dataset_version_id"`
+		BackendType      string     `json:"backend_type"`
+		StrategyID       *uuid.UUID `json:"strategy_id"`
 		Params           *struct {
-			Seed    int `json:"seed"`
-			MaxIter int `json:"max_iter"`
+			Seed         int `json:"seed"`
+			MaxIter      int `json:"max_iter"`
+			Shards       int `json:"shards"`
+			ShardDelayMs int `json:"shard_delay_ms"`
 		} `json:"params"`
 	}
 	raw, err := decodeStrict(c, capJSON, &in)
@@ -376,7 +393,9 @@ func (a *app) createExperiment(c *fiber.Ctx) error {
 	}
 	if in.Params != nil {
 		ei.Seed, ei.MaxIter = in.Params.Seed, in.Params.MaxIter
+		ei.Shards, ei.ShardDelayMs = in.Params.Shards, in.Params.ShardDelayMs
 	}
+	ei.StrategyID = in.StrategyID
 	h := sha256.Sum256(raw)
 	ctx, cancel := rctx(c, 20*time.Second)
 	defer cancel()
@@ -410,7 +429,11 @@ func (a *app) getJob(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(jobDTO(j, m))
+	d := jobDTO(j, m)
+	if d["has_checkpoint"], err = a.Reg.JobHasCheckpoint(ctx, id); err != nil {
+		return err
+	}
+	return c.JSON(d)
 }
 
 func (a *app) listJobs(c *fiber.Ctx) error {
@@ -518,9 +541,13 @@ func (a *app) heartbeat(c *fiber.Ctx) error {
 		return err
 	}
 	var in struct {
-		Attempt   *int            `json:"attempt"`
-		ElapsedMs *int64          `json:"elapsed_ms"`
-		Progress  json.RawMessage `json:"progress"`
+		Attempt    *int            `json:"attempt"`
+		ElapsedMs  *int64          `json:"elapsed_ms"`
+		Progress   json.RawMessage `json:"progress"`
+		Checkpoint *struct {
+			Key      string `json:"key"`
+			Checksum string `json:"checksum"`
+		} `json:"checkpoint"`
 	}
 	if _, err := decodeStrict(c, capWorker, &in); err != nil {
 		return err
@@ -531,7 +558,11 @@ func (a *app) heartbeat(c *fiber.Ctx) error {
 	}
 	ctx, cancel := rctx(c, 10*time.Second)
 	defer cancel()
-	if err := a.Worker.Heartbeat(ctx, worker(c), id, *in.Attempt); err != nil {
+	var cp *store.CheckpointRef
+	if in.Checkpoint != nil {
+		cp = &store.CheckpointRef{Key: in.Checkpoint.Key, Checksum: in.Checkpoint.Checksum}
+	}
+	if err := a.Worker.HeartbeatWithCheckpoint(ctx, worker(c), id, *in.Attempt, cp); err != nil {
 		return err
 	}
 	return c.SendStatus(200)
@@ -564,6 +595,7 @@ func (a *app) complete(c *fiber.Ctx) error {
 		return errBadRequest
 	}
 	ci := workerapi.CompleteInput{Attempt: *in.Attempt, Metrics: in.Metrics, PathTaken: in.PathTaken}
+	ci.ExclusionVerified = in.ExclusionVerified != nil && *in.ExclusionVerified
 	for _, x := range in.Artifacts {
 		ci.Artifacts = append(ci.Artifacts, workerapi.ArtifactIn{SlotID: x.SlotID, Checksum: x.Checksum, SizeBytes: x.SizeBytes})
 	}
@@ -600,4 +632,49 @@ func (a *app) fail(c *fiber.Ctx) error {
 		return err
 	}
 	return c.SendStatus(200)
+}
+
+func (a *app) registerStrategies(c *fiber.Ctx) error {
+	var in struct {
+		Manifests []workerapi.Manifest `json:"manifests"`
+	}
+	if _, err := decodeStrict(c, capWorker, &in); err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	if err := a.Worker.RegisterStrategies(ctx, worker(c), in.Manifests); err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"status": "registered_disabled"})
+}
+
+func (a *app) listStrategies(c *fiber.Ctx) error {
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	rows, err := a.Reg.ListStrategies(ctx)
+	if err != nil {
+		return err
+	}
+	out := make([]fiber.Map, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, fiber.Map{"id": r.ID, "name": r.Name, "version": r.Version, "api_version": r.APIVer,
+			"enabled": r.Enabled, "exact_unlearning": r.Exact, "min_hardware": r.MinHardware, "created_at": r.CreatedAt})
+	}
+	return c.JSON(fiber.Map{"items": out})
+}
+
+func (a *app) setStrategy(enable bool) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		id, err := pathID(c, "id")
+		if err != nil {
+			return err
+		}
+		ctx, cancel := rctx(c, 15*time.Second)
+		defer cancel()
+		if err := a.Reg.SetStrategyEnabled(ctx, actor(c), id, enable); err != nil {
+			return err
+		}
+		return c.JSON(fiber.Map{"enabled": enable})
+	}
 }

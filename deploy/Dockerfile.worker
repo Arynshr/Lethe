@@ -1,0 +1,22 @@
+# Lethe worker image (CPU). Build args are REQUIRED and must be digest-pinned (SEC-SUP-06):
+#   PYTHON_IMAGE=python:3.13-slim@sha256:<digest>   UV_IMAGE=ghcr.io/astral-sh/uv@sha256:<digest>
+# Build from the repo root: docker build -f deploy/Dockerfile.worker --build-arg PYTHON_IMAGE=... --build-arg UV_IMAGE=... .
+ARG PYTHON_IMAGE
+ARG UV_IMAGE
+FROM ${UV_IMAGE} AS uv
+
+FROM ${PYTHON_IMAGE} AS build
+COPY --from=uv /uv /bin/uv
+WORKDIR /app
+COPY plugins ./plugins
+COPY worker-runtime ./worker-runtime
+# Hashed lockfile, no dev tools, non-editable: plugins are installed at BUILD time only (SEC-RUN-01).
+RUN cd worker-runtime && UV_LINK_MODE=copy uv sync --frozen --no-dev --no-editable
+
+FROM ${PYTHON_IMAGE}
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin lethe
+COPY --from=build /app/worker-runtime/.venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 10001:10001
+# No secrets in ARG/ENV/layers: the token arrives at runtime via env_file and is scrubbed by the worker after boot.
+ENTRYPOINT ["python", "-m", "lethe_worker"]

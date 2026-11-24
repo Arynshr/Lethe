@@ -15,8 +15,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/queue"
+	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 )
 
@@ -45,8 +47,18 @@ var (
 	metricName = regexp.MustCompile(`^[a-z0-9_.]{1,64}$`)
 	pathName   = regexp.MustCompile(`^[a-z_]{1,64}$`)
 	hex64      = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	failCodes  = map[string]bool{"artifact_corrupt": true, "unsupported": true, "invalid_result": true, "max_runtime_exceeded": true, "internal": true}
 )
+
+// failSpec looks a worker-reported failure code up in the contract catalogue. An unknown code, or a catalogue that
+// cannot be loaded, is rejected: retryability is the server's decision and fails closed (SEC-WRK-05, SEC-FS).
+func failSpec(code string) (contracts.FailCodeSpec, bool) {
+	enums, err := contracts.Default()
+	if err != nil {
+		return contracts.FailCodeSpec{}, false
+	}
+	spec, ok := enums.WorkerFail[code]
+	return spec, ok
+}
 
 // Service implements the worker use cases.
 type Service struct {
@@ -60,6 +72,7 @@ type Service struct {
 	MaxWait time.Duration
 	Sleep   func(context.Context, time.Duration) // injected; tests never sleep
 	NewID   func() uuid.UUID
+	Repairs RepairHooks // nil only in tests that never run repair jobs
 }
 
 // Caps are reported capability hints; they steer routing, never grant access (SEC-WRK-03).
@@ -145,6 +158,8 @@ type CompleteInput struct {
 	Metrics    map[string]float64
 	PathTaken  string
 	Checkpoint *struct{ Key, Checksum string }
+	// ExclusionVerified is the worker's typed assertion that the new exclusion list is a superset of the parent's.
+	ExclusionVerified bool
 }
 
 // Validate checks shape, caps and finiteness (SEC-WRK-05). It touches no state.
@@ -192,6 +207,16 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 		} else {
 			invalid = checkSlots(jtype, spec, in)
 		}
+		repairJob := jtype == "unlearn" || jtype == "evaluate"
+		if invalid == "" && repairJob {
+			if s.Repairs == nil {
+				invalid = "no_repair_hooks"
+			} else if reason, err := s.Repairs.OnValidate(ctx, q, completedOf(job, jtype, raw, spec, in)); err != nil {
+				return err
+			} else {
+				invalid = reason
+			}
+		}
 		actor := audit.Entry{ResourceType: "job", ResourceID: &job}
 		if invalid != "" {
 			code, msg := "invalid_result", "result violated the job contract"
@@ -199,7 +224,13 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 				return err
 			}
 			actor.Action, actor.Meta = audit.InvalidResult, map[string]any{"attempt": f.Attempt, "reason": invalid}
-			return audit.Write(ctx, q, actor)
+			if err := audit.Write(ctx, q, actor); err != nil {
+				return err
+			}
+			if s.Repairs != nil && repairJob { // a repair never outlives its failed job
+				return s.Repairs.OnJobEnded(ctx, q, job, "invalid_result")
+			}
+			return nil
 		}
 		res, _ := json.Marshal(map[string]any{"path_taken": in.PathTaken, "artifact_count": len(in.Artifacts)})
 		if err := store.Transition(ctx, q, job, queue.Running, queue.Succeeded, &f, store.Patch{Result: res}); err != nil {
@@ -225,6 +256,11 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 				return err
 			}
 		}
+		if repairJob {
+			if err := s.Repairs.OnCompleted(ctx, q, completedOf(job, jtype, raw, spec, in)); err != nil {
+				return err
+			}
+		}
 		actor.Action, actor.Meta = audit.JobComplete, map[string]any{"attempt": f.Attempt, "artifacts": len(in.Artifacts)}
 		return audit.Write(ctx, q, actor)
 	})
@@ -240,6 +276,20 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 	}
 	s.Log.Info("job.completed", "worker_id", w.ID, "job_id", job, "attempt", in.Attempt)
 	return nil
+}
+
+// completedOf binds each reported artifact to its server-allocated slot (kind + key); the worker only supplies checksums.
+func completedOf(job uuid.UUID, jtype string, raw []byte, spec queue.Spec, in CompleteInput) Completed {
+	bySlot := map[uuid.UUID]queue.Slot{}
+	for _, sl := range spec.Slots {
+		bySlot[sl.SlotID] = sl
+	}
+	arts := map[string]ArtifactOut{}
+	for _, a := range in.Artifacts {
+		sl := bySlot[a.SlotID]
+		arts[sl.Kind] = ArtifactOut{Key: sl.Key, Checksum: a.Checksum, SizeBytes: a.SizeBytes}
+	}
+	return Completed{Job: job, Type: jtype, Spec: raw, Path: in.PathTaken, ExclusionVerified: in.ExclusionVerified, Artifacts: arts, Metrics: in.Metrics}
 }
 
 // checkSlots requires exactly the allocated slots, once each, with kinds allowed for the job type.
@@ -287,25 +337,52 @@ func Sanitize(s string) string {
 	return string(b)
 }
 
-// Fail marks the job failed (terminal); retry decisions belong to the scheduler sweep (Phase 1).
+// Fail ends the worker's attempt. The server decides retryability from the contract catalogue, never the worker:
+// a retryable code (a transient runtime error) re-queues the job through the same reclaim path as a dead worker, so
+// the checkpoint is kept and the retry budget is shared; a non-retryable code, or an exhausted budget, is terminal and
+// ends the repair in the same transaction.
 func (s *Service) Fail(ctx context.Context, w store.Worker, job uuid.UUID, attempt int, code, msg string) error {
-	if attempt < 1 || !failCodes[code] {
+	spec, ok := failSpec(code)
+	if attempt < 1 || !ok {
 		return ErrInvalidPayload
 	}
 	f := store.Fence{Worker: w.ID, Attempt: attempt}
 	m := Sanitize(msg)
+	requeued := false
 	err := s.DB.Tx(ctx, func(q store.Q) error {
-		if err := store.Transition(ctx, q, job, queue.Running, queue.Failed, &f, store.Patch{ErrorCode: &code, ErrorMsg: &m}); err != nil {
+		requeued = false
+		var onFailed scheduler.OnFailed
+		if s.Repairs != nil {
+			onFailed = s.Repairs.OnJobEnded
+		}
+		patch := store.Patch{ErrorCode: &code, ErrorMsg: &m}
+		if spec.Retryable {
+			var err error
+			requeued, err = scheduler.Reclaim(ctx, q, job, &f, code, patch, onFailed)
 			return err
 		}
-		return audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &job,
-			Meta: map[string]any{"attempt": attempt, "code": code}})
+		if err := store.Transition(ctx, q, job, queue.Running, queue.Failed, &f, patch); err != nil {
+			return err
+		}
+		if err := audit.Write(ctx, q, audit.Entry{Action: audit.JobFail, ResourceType: "job", ResourceID: &job,
+			Meta: map[string]any{"attempt": attempt, "code": code}}); err != nil {
+			return err
+		}
+		if onFailed != nil {
+			return onFailed(ctx, q, job, code)
+		}
+		return nil
 	})
 	if errors.Is(err, store.ErrStale) {
 		return s.stale(ctx, w, job, f)
 	}
-	if err == nil {
-		s.Log.Info("job.failed", "worker_id", w.ID, "job_id", job, "attempt", attempt, "code", code)
+	if err != nil {
+		return err
 	}
-	return err
+	if requeued {
+		s.Log.Warn("job.retry_queued", "worker_id", w.ID, "job_id", job, "attempt", attempt, "code", code)
+		return nil
+	}
+	s.Log.Info("job.failed", "worker_id", w.ID, "job_id", job, "attempt", attempt, "code", code)
+	return nil
 }

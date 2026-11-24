@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,4 +138,39 @@ func (c *ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return c.r.Read(p)
+}
+
+// Alias gives an existing object a second key without copying bytes (hard link, write-once). A derived dataset
+// version needs its own unique key for the same data object; the hosted backend would use a server-side copy.
+func (f *FS) Alias(src, dst string, prefixes []string) error {
+	if _, err := ValidateKey(src, prefixes...); err != nil {
+		return err
+	}
+	if _, err := ValidateKey(dst, prefixes...); err != nil {
+		return err
+	}
+	sp, err := f.path(src)
+	if err != nil {
+		return err
+	}
+	dp, err := f.path(dst)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dp), 0o700); err != nil {
+		return err
+	}
+	if err := os.Link(sp, dp); err != nil {
+		// Idempotent: the destination already being a link to the same object (an earlier approval attempt of the
+		// same candidate) is success. Anything else, including a different object under that key, is refused.
+		if errors.Is(err, fs.ErrExist) {
+			si, e1 := os.Stat(sp)
+			di, e2 := os.Stat(dp)
+			if e1 == nil && e2 == nil && os.SameFile(si, di) {
+				return nil
+			}
+		}
+		return err
+	}
+	return nil
 }

@@ -32,3 +32,7 @@ Workers communicate with the control plane through an outbound-only REST interfa
 - Repair validation and human-controlled approval workflows.
 - Checkpointing, retries, and execution recovery.
 - Evaluation of model behaviour before and after repair.
+
+## Developer commands
+
+Use the [Make commands guide](docs/make-commands.md) to choose the correct setup, development, test, database, or demo target. The guide documents prerequisites, state changes, and the responsibility boundary of every Make target.

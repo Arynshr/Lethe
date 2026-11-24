@@ -36,6 +36,8 @@ type Config struct {
 	TrustedProxies []string // TRUSTED_PROXIES (SEC-API-11)
 	MaxUploadBytes int64
 	MaxRuntimeMs   map[string]int
+	StaleAfter     time.Duration // no receipt for this long ⇒ stale (90 s, lethe.md §9.8)
+	SweepInterval  time.Duration // scheduler tick (15 s)
 }
 
 // Env reads one variable; entry points pass it to loaders so os.Getenv stays inside config.
@@ -56,6 +58,8 @@ func Load(getenv func(string) string) (Config, error) {
 		ArtifactDir:    orDefault(getenv("LETHE_ARTIFACT_DIR"), ".data/artifacts"),
 		AdmissionLimit: 1,
 		MaxUploadBytes: 64 << 20,
+		StaleAfter:     90 * time.Second,
+		SweepInterval:  15 * time.Second,
 		MaxRuntimeMs:   map[string]int{"train": 600000, "unlearn": 3600000, "evaluate": 600000, "drift_check": 600000},
 	}
 	if v := getenv("TRUSTED_PROXIES"); v != "" {
@@ -79,6 +83,21 @@ func Load(getenv func(string) string) (Config, error) {
 			errs = append(errs, errors.New("LETHE_MAX_UPLOAD_BYTES must be 1..1073741824"))
 		} else {
 			c.MaxUploadBytes = n
+		}
+	}
+	for _, e := range []struct {
+		name string
+		dst  *time.Duration
+		min  int
+		max  int
+	}{{"LETHE_STALE_AFTER_S", &c.StaleAfter, 5, 3600}, {"LETHE_SWEEP_INTERVAL_S", &c.SweepInterval, 1, 300}} {
+		if v := getenv(e.name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < e.min || n > e.max {
+				errs = append(errs, errors.New(e.name+" out of range"))
+			} else {
+				*e.dst = time.Duration(n) * time.Second
+			}
 		}
 	}
 	if c.JWTAudience == "" {

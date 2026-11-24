@@ -121,6 +121,10 @@ func AppendDatasetVersion(ctx context.Context, q Q, datasetID, versionID uuid.UU
 		if err := q.QueryRow(ctx, `SELECT forget_seq FROM dataset_versions WHERE id=$1`, *head).Scan(&seq); err != nil {
 			return DatasetVersion{}, err
 		}
+		if seq > 0 {
+			// The control plane never reads rows, so it cannot prove an upload omits tombstoned IDs; refuse (SEC-DATA-04).
+			return DatasetVersion{}, ErrTombstones
+		}
 	}
 	dv := DatasetVersion{ID: versionID, DatasetID: datasetID, VersionNo: no, Parent: head, Status: "head", Checksum: checksum, SizeBytes: size, ForgetSeq: seq}
 	err := q.QueryRow(ctx, `INSERT INTO dataset_versions (id, dataset_id, version_no, parent_version_id, status, uri, checksum, size_bytes, forget_seq)

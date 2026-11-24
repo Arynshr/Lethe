@@ -1,0 +1,20 @@
+[project]
+name = "lethe-sisa"
+version = "1.1.0"
+description = "SISA unlearning strategy (sharded, exact shard retrain)"
+requires-python = ">=3.11"
+# Plugin is independent of lethe_worker: it talks to the worker only through the `ctx` object (SEC-RUN-03).
+dependencies = ["numpy", "scikit-learn", "safetensors"]
+
+[project.entry-points."lethe.strategies"]
+sisa = "lethe_sisa.strategy:Sisa"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lethe_sisa"]
+
+[tool.setuptools.package-data]
+lethe_sisa = ["manifest.json"]

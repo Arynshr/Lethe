@@ -160,7 +160,11 @@ func recoverer(log *slog.Logger) fiber.Handler {
 }
 
 func securityHeaders(c *fiber.Ctx) error {
-	c.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	csp := uiCSP
+	if isAPIPath(c.Path()) {
+		csp = apiCSP
+	}
+	c.Set("Content-Security-Policy", csp)
 	c.Set("X-Content-Type-Options", "nosniff")
 	c.Set("Referrer-Policy", "no-referrer")
 	c.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")

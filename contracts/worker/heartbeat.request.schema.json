@@ -1,3 +1,5 @@
 { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["attempt", "elapsed_ms"],
   "properties": {"attempt": {"type": "integer", "minimum": 1}, "elapsed_ms": {"type": "integer", "minimum": 0},
-                 "progress": {"type": "object"}} }
+                 "progress": {"type": "object"},
+                 "checkpoint": {"type": "object", "additionalProperties": false, "required": ["key", "checksum"],
+                                "properties": {"key": {"type": "string", "maxLength": 512}, "checksum": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}} }

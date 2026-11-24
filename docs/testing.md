@@ -71,7 +71,7 @@ Each phase's exit demo passes **in CI** before the next phase starts (`instructi
 | Layer | Must cover |
 |---|---|
 | Unit | Scheduler on fake clock: stale at 90 s from **receipt time**, retry→`queued` with `retry_count+1` and checkpoint kept, exhausted→`failed`, max-runtime kill despite fresh heartbeats, admission `429`; hardware routing decision (GPU job vs CPU-only pool → `422`); job-spec build from DB rows + JSON Schema validation (bad spec never claimable); manifest immutability logic; atomic checkpoint writer (tmp → checksum → rename; corrupt checkpoint → `artifact_corrupt`, non-retryable); SISA numerics on tiny synthetic data (forget-acc drops, retain-acc stable, asserted numerically); plugin conformance (no network, no subprocess, no forbidden APIs); entry-point allowlist, duplicate-name refusal; `ctx` prefix escape |
-| Integration | **Claim race** (N concurrent workers, one job → one winner via `SKIP LOCKED`); zombie `complete` after reclaim → `409`; worker authz matrix incl. revoked token (`401` immediately) and other worker's job; manifest poisoning (changed manifest rejected + audited; new version disabled by default); payload bombs (caps: result 256 KiB, progress 4 KiB, error 1 KiB, ≤ 16 artifacts, NaN/±Inf rejected); result IDs ≠ job's rejected; artifact kind per job type enforced; unknown job type/field → non-retryable `unsupported`; zombie heartbeat killed at max runtime; admission at limit → `429`, not queued; GPU job vs CPU pool → `422`, never queued |
+| Integration | **Claim race** (N concurrent workers, one job → one winner via `SKIP LOCKED`); zombie `complete` after reclaim → `409`; worker authz matrix incl. revoked token (`401` immediately) and other worker's job; manifest poisoning (changed manifest rejected + audited; new version disabled by default); enabled-but-unallowlisted strategy → `400`, never queued; job-spec schema rejection is exercised with a train-allowlisted strategy so the test reaches schema validation; payload bombs (caps: result 256 KiB, progress 4 KiB, error 1 KiB, ≤ 16 artifacts, NaN/±Inf rejected); result IDs ≠ job's rejected; artifact kind per job type enforced; unknown job type/field → non-retryable `unsupported`; zombie heartbeat killed at max runtime; admission at limit → `429`, not queued; GPU job vs CPU pool → `422`, never queued |
 | Fault / E2E | Second worker container (separate token/network) as the "remote box": same pipeline, then **`kill -9` mid-job → stale → retry → resume from checkpoint, no duplicate side effects**; forged/revoked/zombie worker call rejected and audited; control-plane/DB restart mid-job → leases re-evaluated, no lost job; skewed worker clock (bogus elapsed delta) cannot affect staleness; TLS verification path behind a proxy fixture (certs generated at test time); MinIO (`s3` profile) run of the train path with scoped credentials |
 
 ### Phase 2 — Unified repair lifecycle
@@ -86,7 +86,7 @@ Each phase's exit demo passes **in CI** before the next phase starts (`instructi
 
 | Layer | Must cover |
 |---|---|
-| Unit/Integration | Stub strategies register disabled; `full_retrain` (`min_hardware: gpu`) refused on a CPU-only pool; drift detector (ADWIN/KS) on synthetic streams; drift event → repair with `requested_by = system`, `system` cannot approve; metrics endpoint (if approved) only on the loopback listener, absent from the public one |
+| Unit/Integration | Stub strategies register disabled and remain unable to receive train jobs even if enabled; `full_retrain` (`min_hardware: gpu`) refused on a CPU-only pool; drift detector (ADWIN/KS) on synthetic streams; drift event → repair with `requested_by = system`, `system` cannot approve; metrics endpoint (if approved) only on the loopback listener, absent from the public one |
 | E2E | Exit demo: drift event auto-creates a repair; `full_retrain` refused on CPU pool |
 
 ### Phase 4 (deferred)
@@ -107,6 +107,7 @@ Adversarial URI table must include: percent/double-encoded traversal, `.`/`..`/e
 - Forbidden APIs: pickle-family, `torch.load`, joblib, dill, cloudpickle, marshal, shelve, `numpy.load(allow_pickle=True)`, `yaml.load`, `eval`, `exec`, `subprocess`, `shell=True`, `verify=False`; Go `os/exec` import, `math/rand` for security.
 - Raw `UPDATE … SET status` outside the transition function; `SELECT *` on sensitive tables; string-built SQL.
 - `fmt.Print*` / `print()` for runtime output; `dangerouslySetInnerHTML`/`innerHTML`/`eval`/`new Function`/`document.write`.
+- Frontend source files matched by `.gitignore` (clean CI checkouts must contain every locally compiled module).
 - Wording lint; unannotated routes; `os.Getenv`/`os.environ` outside `config`.
 - Pins/lockfiles, gitleaks, govulncheck, pip-audit, npm audit, image scan (`security.md` §15.2).
 - `nolint`/`noqa` on security rules fails the PR unless an ADR is linked.

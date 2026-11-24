@@ -65,7 +65,8 @@ class FakeClient:
         c, self.claim_obj = self.claim_obj, None
         return c
 
-    def heartbeat(self, job: UUID, attempt: int, elapsed_ms: int) -> None:
+    def heartbeat(self, job: UUID, attempt: int, elapsed_ms: int, checkpoint: tuple[str, str] | None = None) -> None:
+        del job, attempt, elapsed_ms, checkpoint
         self.beats += 1
         if self.stale:
             raise StaleAttemptError
@@ -97,7 +98,7 @@ def make_claim(
     kind: str = "train",
     version: str = "train.v1",
 ) -> tuple[Claim, str]:
-    ds, slot = uuid4(), uuid4()
+    job, ds, slot = uuid4(), uuid4(), uuid4()
     key = ds_key or f"datasets/{ds}/{uuid4()}/data.safetensors"
     if ds_key is None:
         write_atomic(tmp / "art", key, data)
@@ -112,13 +113,13 @@ def make_claim(
             "size_bytes": len(data),
         },
         "slots": [{"slot_id": str(slot), "kind": "model", "key": skey}],
-        "checkpoint_prefix": "checkpoints/x",
+        "checkpoint_prefix": f"checkpoints/{job}",
         "params": {"seed": 1, "max_iter": 50},
     }
     claim = Claim.model_validate_json(
         json.dumps(
             {
-                "job_id": str(uuid4()),
+                "job_id": str(job),
                 "attempt": 1,
                 "type": "train",
                 "job_spec": spec,
@@ -229,6 +230,24 @@ def test_claim_204_is_none_and_token_not_in_repr() -> None:
     c = _client(_handler)
     assert c.claim({"cuda_available": False, "gpu_count": 0, "total_vram_mb": None}, 0) is None
     assert "lw_" not in repr(cfg(Path("/x")))
+
+
+def test_plan_response_is_strictly_typed() -> None:
+    slot_id = uuid4()
+
+    def valid(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"slots": [{"slot_id": str(slot_id), "kind": "model", "key": "models/a/model.safetensors"}]},
+        )
+
+    assert _client(valid).plan(uuid4(), 1, "sisa_unlearn", ["model"], {"forgotten": 1})[0].slot_id == slot_id
+
+    def extra(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"slots": [], "unexpected": True})
+
+    with pytest.raises(ValueError):
+        _client(extra).plan(uuid4(), 1, "sisa_unlearn", ["model"], {"forgotten": 1})
 
 
 def test_heartbeat_thread_stops_cleanly(tmp_path: Path) -> None:

@@ -31,6 +31,9 @@ type JobRequest struct {
 	Hardware      string
 	Spec          []byte
 	SpecVersion   string
+	// SkipAdmission is for chained continuations (evaluation) of an already-admitted repair: the request was
+	// counted when it was accepted, so the follow-up must not be refused (and strand the repair) at the limit.
+	SkipAdmission bool
 }
 
 // Backend is the consumer-side interface of lethe_implementation.md §3. Methods take the caller's
@@ -69,15 +72,17 @@ func (p *Pull) Submit(ctx context.Context, q store.Q, r JobRequest) (uuid.UUID, 
 	if err := q.QueryRow(ctx, `SELECT id FROM jobs WHERE dedup_key=$1`, r.DedupKey).Scan(&existing); err == nil {
 		return existing, true, nil
 	}
-	if err := store.LockAdmission(ctx, q, r.Backend); err != nil {
-		return uuid.Nil, false, err
-	}
-	n, err := store.CountActive(ctx, q, r.Backend)
-	if err != nil {
-		return uuid.Nil, false, err
-	}
-	if n >= p.Limit {
-		return uuid.Nil, false, ErrAdmission
+	if !r.SkipAdmission {
+		if err := store.LockAdmission(ctx, q, r.Backend); err != nil {
+			return uuid.Nil, false, err
+		}
+		n, err := store.CountActive(ctx, q, r.Backend)
+		if err != nil {
+			return uuid.Nil, false, err
+		}
+		if n >= p.Limit {
+			return uuid.Nil, false, ErrAdmission
+		}
 	}
 	return store.InsertJobDedup(ctx, q, store.NewJob{ID: r.ID, CreatedBy: r.CreatedBy, DedupKey: r.DedupKey, Type: r.Type,
 		BackendType: r.Backend, Hardware: r.Hardware, MaxRuntimeMs: mr, Spec: r.Spec, SpecVersion: r.SpecVersion})

@@ -1,0 +1,73 @@
+"""Two-sample Kolmogorov-Smirnov drift detector (ADR-0004 §2). Pure numpy: no scipy, no river.
+
+Per-feature KS on a reference batch vs a current batch; the drift score is the largest statistic and the p-value is
+Bonferroni-corrected across features. Inputs are bounded and finite-only; anything else raises (never best-effort).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+
+from lethe_worker.errors import InvalidResultError
+
+MIN_SAMPLES = 30
+MAX_SAMPLES = 200_000
+MAX_FEATURES = 1024
+_SERIES_TERMS = 100
+
+
+@dataclass(frozen=True)
+class DriftResult:
+    """score = max per-feature KS statistic in [0, 1]; p_value is corrected; triggered = p_value < alpha."""
+
+    score: float
+    p_value: float
+    features: int
+    triggered: bool
+
+
+def _check(name: str, a: NDArray[np.floating]) -> NDArray[np.float64]:
+    x = np.asarray(a, dtype=np.float64)
+    if x.ndim == 1:
+        x = x.reshape(-1, 1)
+    if x.ndim != 2 or not (MIN_SAMPLES <= x.shape[0] <= MAX_SAMPLES) or not (1 <= x.shape[1] <= MAX_FEATURES):
+        raise InvalidResultError(f"{name}: bad shape")
+    if not np.isfinite(x).all():
+        raise InvalidResultError(f"{name}: non-finite values")
+    return x
+
+
+def _ks_stat(a: NDArray[np.float64], b: NDArray[np.float64]) -> float:
+    a, b = np.sort(a), np.sort(b)
+    grid = np.concatenate([a, b])
+    cdf_a = np.searchsorted(a, grid, side="right") / a.size
+    cdf_b = np.searchsorted(b, grid, side="right") / b.size
+    return float(np.max(np.abs(cdf_a - cdf_b)))
+
+
+def _p_value(d: float, n: int, m: int) -> float:
+    """Asymptotic Kolmogorov distribution with the Stephens small-sample correction."""
+    ne = n * m / (n + m)
+    lam = (math.sqrt(ne) + 0.12 + 0.11 / math.sqrt(ne)) * d
+    if lam < 1e-9:
+        return 1.0
+    s = sum(2.0 * (-1) ** (j - 1) * math.exp(-2.0 * j * j * lam * lam) for j in range(1, _SERIES_TERMS + 1))
+    return min(1.0, max(0.0, s))
+
+
+def ks_drift(reference: NDArray[np.floating], current: NDArray[np.floating], alpha: float = 0.01) -> DriftResult:
+    """Compare two batches (rows = samples, columns = features). alpha is configuration, never inline."""
+    if not (0.0 < alpha < 1.0):
+        raise InvalidResultError("alpha out of range")
+    ref, cur = _check("reference", reference), _check("current", current)
+    if ref.shape[1] != cur.shape[1]:
+        raise InvalidResultError("feature count mismatch")
+    k = ref.shape[1]
+    stats = [_ks_stat(ref[:, i], cur[:, i]) for i in range(k)]
+    worst = max(stats)
+    p = min(1.0, _p_value(worst, ref.shape[0], cur.shape[0]) * k)  # Bonferroni across features
+    return DriftResult(score=worst, p_value=p, features=k, triggered=p < alpha)

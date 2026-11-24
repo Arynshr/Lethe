@@ -132,9 +132,10 @@ func Transition(ctx context.Context, q Q, id uuid.UUID, from, to queue.Status, f
 		res = &s
 	}
 	tag, err := q.Exec(ctx, `UPDATE jobs SET status=$2::text, updated_at=now(),
-		lease_owner = CASE WHEN $2::text='running' THEN $6::uuid ELSE lease_owner END,
+		lease_owner = CASE WHEN $2::text='running' THEN $6::uuid WHEN $2::text='queued' THEN NULL::uuid ELSE lease_owner END,
+		retry_count = CASE WHEN $2::text='queued' AND $3::text='stale' THEN retry_count+1 ELSE retry_count END,
 		attempt = CASE WHEN $2::text='running' THEN attempt+1 ELSE attempt END,
-		started_at = CASE WHEN $2::text='running' THEN COALESCE(started_at, now()) ELSE started_at END,
+		started_at = CASE WHEN $2::text='running' THEN now() ELSE started_at END, -- per attempt: max runtime restarts on retry
 		last_receipt_at = CASE WHEN $2::text='running' THEN now() ELSE last_receipt_at END,
 		result = COALESCE($7::jsonb, result), error_code = COALESCE($8::text, error_code), error_message = COALESCE($9::text, error_message)
 		WHERE id=$1 AND status=$3::text AND ($4::uuid IS NULL OR (lease_owner=$4::uuid AND attempt=$5::int))`,

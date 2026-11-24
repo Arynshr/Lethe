@@ -1,0 +1,40 @@
+{
+  "name": "fine_tune",
+  "version": "0.1.0",
+  "api_version": "v1",
+  "min_hardware": "cpu",
+  "exact_unlearning": false,
+  "supported_metrics": [],
+  "max_state_bytes": 16777216,
+  "max_runtime_ms": 3600000,
+  "job_spec_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "kind",
+      "strategy"
+    ],
+    "properties": {
+      "kind": {
+        "const": "unlearn"
+      },
+      "strategy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "const": "fine_tune"
+          },
+          "version": {
+            "const": "0.1.0"
+          }
+        }
+      }
+    }
+  }
+}

@@ -34,6 +34,27 @@ const (
 	BootstrapAdmin     = "bootstrap_admin"
 	RateLimitTrip      = "rate_limit_trip"
 	AdmissionRejection = "admission_rejected"
+	StrategyRegister   = "strategy_register"
+	StrategyEnable     = "strategy_enable"
+	StrategyDisable    = "strategy_disable"
+	ManifestConflict   = "manifest_conflict"
+	JobStale           = "job_stale"
+	JobRetryQueued     = "job_retry_queued"
+	MaxRuntimeKill     = "max_runtime_exceeded"
+
+	// Phase 2: repair lifecycle. Wording never implies physical erasure (SEC-DATA-08): `forget_applied`.
+	RepairCreate        = "repair_create"
+	RepairCancel        = "repair_cancel"
+	RepairApprove       = "repair_approve"
+	RepairReject        = "repair_reject"
+	RepairInfeasible    = "repair_infeasible"
+	RepairFailed        = "repair_failed"
+	RepairEvaluated     = "repair_evaluated"
+	PlanDenied          = "plan_denied"
+	ForgetApplied       = "forget_applied"
+	RollbackApplied     = "rollback_applied"
+	ModelPromote        = "model_promote"
+	PolicyIndeterminate = "policy_indeterminate"
 )
 
 // allowed maps each action to the only metadata keys it may carry. Never add free-form keys,
@@ -44,6 +65,13 @@ var allowed = map[string][]string{
 	JobComplete: {"attempt", "artifacts"}, JobFail: {"attempt", "code"}, JobCancel: {"from"},
 	StaleAttempt: {"reason", "attempt"}, RevokedTokenUse: {"count", "window_s"}, InvalidResult: {"attempt", "reason"},
 	BootstrapAdmin: {}, RateLimitTrip: {"route", "count", "window_s"}, AdmissionRejection: {"backend_type"},
+	StrategyRegister: {}, StrategyEnable: {}, StrategyDisable: {}, ManifestConflict: {},
+	JobStale: {"attempt", "code"}, JobRetryQueued: {"attempt"}, MaxRuntimeKill: {"attempt"},
+	// Counts and enums only: never sample IDs, reasons or emails (SEC-LOG-07, SEC-DATA-10).
+	RepairCreate: {"type", "required_guarantee", "id_count", "backend_type"}, RepairCancel: {"from"}, RepairApprove: {"type"},
+	RepairReject: {}, RepairInfeasible: {"code"}, RepairFailed: {"code"}, RepairEvaluated: {},
+	PlanDenied: {"code", "attempt"}, ForgetApplied: {"guarantee", "path_taken", "forgotten", "unknown", "already_forgotten"},
+	RollbackApplied: {}, ModelPromote: {}, PolicyIndeterminate: {"reason"},
 }
 
 // Actions lists every action name (for the wording lint).

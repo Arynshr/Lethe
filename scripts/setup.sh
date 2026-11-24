@@ -4,7 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${POSTGRES_IMAGE:?set POSTGRES_IMAGE=postgres:<major>@sha256:<digest> (verify from the registry)}"
-case "$POSTGRES_IMAGE" in *@sha256:????????????????????????????????????????????????????????????????) ;; *) echo "POSTGRES_IMAGE must be pinned by sha256 digest"; exit 1;; esac
+# CI variables and pasted values often carry a trailing newline/CR/space that no glob or ^$ regex will accept: normalize first.
+POSTGRES_IMAGE="$(printf '%s' "$POSTGRES_IMAGE" | tr -d '[:space:]')"; export POSTGRES_IMAGE
+if [[ ! "$POSTGRES_IMAGE" =~ ^([a-z0-9._:/-]+/)?postgres:[0-9][0-9A-Za-z._-]*@sha256:[0-9a-f]{64}$ ]]; then
+  # An image reference is not a secret; ${var@Q} exposes hidden characters so the cause is visible.
+  echo "POSTGRES_IMAGE must be pinned by sha256 digest (length ${#POSTGRES_IMAGE}, value ${POSTGRES_IMAGE@Q})" >&2; exit 1
+fi
 if [ -e .env ]; then echo ".env exists; refusing to overwrite (use make reset)"; exit 1; fi
 rnd() { openssl rand -hex 24; }
 PG=$(rnd); APP=$(rnd); MIG=$(rnd); JWT=$(openssl rand -base64 48 | tr -d '\n'); ADM=$(rnd)
