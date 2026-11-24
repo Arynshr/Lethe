@@ -228,15 +228,14 @@ func TestStubStrategies_NotUnlearnCapable(t *testing.T) {
 }
 
 func TestSupportsTrain_OnlyAllowlistedStrategies(t *testing.T) {
-	if !SupportsTrain("sisa", "1.1.0") {
-		t.Fatal("sisa must support train")
+	for version, want := range map[string]bool{"0.9.9": false, "1.0.0": true, "1.1.0": true, "not-a-version": false} {
+		if got := SupportsTrain("sisa", version); got != want {
+			t.Errorf("sisa@%s: got %v want %v", version, got, want)
+		}
 	}
-	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain", "unknown"} {
+	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain", "stub_one", "unknown"} {
 		if SupportsTrain(n, "0.1.0") || SupportsTrain(n, "9.9.9") {
 			t.Errorf("%s must not be train-capable", n)
 		}
-	}
-	if SupportsTrain("sisa", "not-a-version") {
-		t.Fatal("unparseable version must fail closed")
 	}
 }

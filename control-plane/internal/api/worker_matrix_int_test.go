@@ -203,16 +203,16 @@ func TestStrategies_AuthzRegistrationAndJobCreation(t *testing.T) {
 	if st, _, _ := e.do("GET", "/v1/strategies", wtok, nil); st != 401 {
 		t.Errorf("worker token on user route: %d", st)
 	}
-	if st, _, _ := e.do("POST", "/v1/worker/strategies", e.adminTok, map[string]any{"manifests": []any{manifest("a_one", "cpu", open)}}); st != 401 {
+	if st, _, _ := e.do("POST", "/v1/worker/strategies", e.adminTok, map[string]any{"manifests": []any{manifest("sisa", "cpu", open)}}); st != 401 {
 		t.Errorf("user JWT on worker route: %d", st)
 	}
-	if st, _ := reg(manifest("a_one", "cpu", open)); st != 200 {
+	if st, _ := reg(manifest("sisa", "cpu", open)); st != 200 {
 		t.Fatalf("register: %d", st)
 	}
-	if st, _ := reg(manifest("a_one", "cpu", open)); st != 200 {
+	if st, _ := reg(manifest("sisa", "cpu", open)); st != 200 {
 		t.Fatalf("identical re-registration must be idempotent: %d", st)
 	}
-	if st, m := reg(manifest("a_one", "gpu", open)); st != 409 {
+	if st, m := reg(manifest("sisa", "gpu", open)); st != 409 {
 		t.Fatalf("changed manifest must be 409: %d %v", st, m)
 	}
 	for name, m := range map[string]map[string]any{
@@ -271,7 +271,10 @@ func TestStrategies_SchemaViolationAndGPURouting(t *testing.T) {
 	_, _, op := e.newUser("operator")
 	_, wtok := e.newWorker()
 	strict := map[string]any{"type": "object", "properties": map[string]any{"kind": map[string]any{"const": "never"}}}
-	for _, m := range []map[string]any{manifest("strict_one", "cpu", strict), manifest("gpu_one", "gpu", map[string]any{"type": "object"})} {
+	strictSISA := manifest("sisa", "cpu", strict)
+	gpuSISA := manifest("sisa", "gpu", map[string]any{"type": "object"})
+	gpuSISA["version"] = "1.1.0"
+	for _, m := range []map[string]any{strictSISA, gpuSISA, manifest("stub_one", "cpu", map[string]any{"type": "object"})} {
 		if st, _, _ := e.do("POST", "/v1/worker/strategies", wtok, map[string]any{"manifests": []any{m}}); st != 200 {
 			t.Fatalf("register %v: %d", m["name"], st)
 		}
@@ -280,7 +283,7 @@ func TestStrategies_SchemaViolationAndGPURouting(t *testing.T) {
 	ids := map[string]string{}
 	for _, it := range list["items"].([]any) {
 		row := it.(map[string]any)
-		ids[row["name"].(string)] = row["id"].(string)
+		ids[row["name"].(string)+"@"+row["version"].(string)] = row["id"].(string)
 		if st, _, _ := e.do("POST", "/v1/strategies/"+row["id"].(string)+"/enable", e.adminTok, map[string]any{}); st != 200 {
 			t.Fatal("enable failed")
 		}
@@ -291,12 +294,16 @@ func TestStrategies_SchemaViolationAndGPURouting(t *testing.T) {
 			"params": map[string]any{"seed": 1, "max_iter": 10, "shards": 4}}
 	}
 	// the built spec violates the strategy's JSON Schema → rejected to the requester, never queued
-	if st, _, _ := e.do("POST", "/v1/experiments", op, body(ids["strict_one"])); st != 400 && st != 422 {
+	if st, _, _ := e.do("POST", "/v1/experiments", op, body(ids["sisa@1.0.0"])); st != 400 {
 		t.Errorf("schema violation must be rejected, got %d", st)
 	}
 	// GPU-required strategy with no GPU worker → 422, never queued
-	if st, m, _ := e.do("POST", "/v1/experiments", op, body(ids["gpu_one"])); st != 422 {
+	if st, m, _ := e.do("POST", "/v1/experiments", op, body(ids["sisa@1.1.0"])); st != 422 {
 		t.Errorf("gpu strategy on a cpu-only pool must be 422, got %d %v", st, m)
+	}
+	// Enabling a registered strategy does not bypass the platform train-capability allowlist.
+	if st, m, _ := e.do("POST", "/v1/experiments", op, body(ids["stub_one@1.0.0"])); st != 400 || m["code"] != "validation_failed" {
+		t.Errorf("enabled unallowlisted strategy must be rejected, got %d %v", st, m)
 	}
 	_, jobs, _ := e.do("GET", "/v1/jobs", op, nil)
 	if n := len(jobs["items"].([]any)); n != 0 {
