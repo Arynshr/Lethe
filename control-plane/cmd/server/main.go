@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -36,7 +37,7 @@ const (
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if len(os.Args) < 2 {
-		log.Error("boot.refused", "code", "unsupported", "reason", "usage: server serve|migrate|bootstrap-admin|check-config")
+		log.Error("boot.refused", "code", "unsupported", "reason", "usage: server serve|migrate|bootstrap-admin|ensure-admin|check-config|check-ready")
 		os.Exit(exitUsage)
 	}
 	os.Exit(run(log, os.Args[1]))
@@ -56,7 +57,7 @@ func run(log *slog.Logger, cmd string) int {
 		}
 		log.Info("migrate.ok")
 		return 0
-	case "check-config", "serve", "bootstrap-admin":
+	case "check-config", "check-ready", "serve", "bootstrap-admin", "ensure-admin":
 	default:
 		log.Error("boot.refused", "code", "unsupported")
 		return exitUsage
@@ -74,15 +75,45 @@ func run(log *slog.Logger, cmd string) int {
 		}
 		log.Info("config.ok", args...)
 		return 0
+	case "check-ready":
+		return checkReady(log, cfg)
 	case "bootstrap-admin":
-		return bootstrap(log, cfg)
+		return bootstrap(log, cfg, false)
+	case "ensure-admin":
+		return bootstrap(log, cfg, true)
 	}
 	return serve(log, cfg)
 }
 
+func checkReady(log *slog.Logger, cfg config.Config) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := store.Open(ctx, cfg.DatabaseURL.Reveal(), 2)
+	if err != nil || db.Ping(ctx) != nil {
+		log.Error("ready.failed", "code", "service_unavailable", "reason", "database_unreachable")
+		return 1
+	}
+	defer db.Close()
+	if err := store.CheckSchema(ctx, db.Pool()); err != nil {
+		log.Error("ready.failed", "code", "service_unavailable", "reason", "database_migrations_required")
+		return 1
+	}
+	admin, err := store.AnyAdminExists(ctx, db.Pool())
+	if err != nil || !admin {
+		log.Error("ready.failed", "code", "service_unavailable", "reason", "bootstrap_admin_required")
+		return 1
+	}
+	if _, err := store.NewFS(cfg.ArtifactDir, time.Now); err != nil {
+		log.Error("ready.failed", "code", "service_unavailable", "reason", "artifact_backend_unavailable")
+		return 1
+	}
+	log.Info("ready.ok")
+	return 0
+}
+
 func hasher() (*auth.Hasher, error) { return auth.NewHasher(auth.DefaultParams, 4, nil) }
 
-func bootstrap(log *slog.Logger, cfg config.Config) int {
+func bootstrap(log *slog.Logger, cfg config.Config, existingIsSuccess bool) int {
 	b, err := config.LoadBootstrap(config.Env)
 	if err != nil {
 		log.Error("boot.refused", "code", "invalid_config", "detail", err.Error())
@@ -96,6 +127,16 @@ func bootstrap(log *slog.Logger, cfg config.Config) int {
 		return 1
 	}
 	defer db.Close()
+	preflight, cancelPreflight := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelPreflight()
+	if err := db.Ping(preflight); err != nil {
+		log.Error("boot.refused", "code", "service_unavailable", "reason", "database_unreachable")
+		return 1
+	}
+	if err := store.CheckSchema(preflight, db.Pool()); err != nil {
+		log.Error("boot.refused", "code", "service_unavailable", "reason", "database_migrations_required")
+		return 1
+	}
 	h, err := hasher()
 	if err != nil {
 		return 1
@@ -126,6 +167,10 @@ func bootstrap(log *slog.Logger, cfg config.Config) int {
 	})
 	switch {
 	case errors.Is(err, store.ErrConflict):
+		if existingIsSuccess {
+			log.Info("bootstrap.exists", "code", "already_initialized")
+			return 0
+		}
 		log.Warn("bootstrap.refused", "code", "conflict", "reason", "an admin already exists")
 		return exitExists
 	case err != nil:
@@ -150,6 +195,21 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		return 1
 	}
 	defer db.Close()
+	preflight, cancelPreflight := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelPreflight()
+	if err := db.Ping(preflight); err != nil {
+		log.Error("boot.refused", "code", "service_unavailable", "reason", "database_unreachable")
+		return 1
+	}
+	if err := store.CheckSchema(preflight, db.Pool()); err != nil {
+		log.Error("boot.refused", "code", "service_unavailable", "reason", "database_migrations_required")
+		return 1
+	}
+	admin, err := store.AnyAdminExists(preflight, db.Pool())
+	if err != nil || !admin {
+		log.Error("boot.refused", "code", "service_unavailable", "reason", "bootstrap_admin_required")
+		return 1
+	}
 	fs, err := store.NewFS(cfg.ArtifactDir, time.Now)
 	if err != nil {
 		log.Error("boot.refused", "code", "internal", "reason", "artifact backend")
@@ -192,6 +252,11 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		log.Error("boot.refused", "code", "internal", "reason", "route registry")
 		return 1
 	}
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		log.Error("server.failed", "code", "listen_failed")
+		return 1
+	}
 	sweeper := &scheduler.Sweeper{DB: db, Now: time.Now, StaleAfter: cfg.StaleAfter, Log: log, OnFailed: rs.OnJobEnded}
 	swDone := make(chan struct{})
 	go func() { defer close(swDone); sweeper.Run(ctx, cfg.SweepInterval) }()
@@ -208,7 +273,7 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		log.Info("metrics.listening", "listen_addr", cfg.MetricsAddr)
 	}
 	errc := make(chan error, 1)
-	go func() { errc <- app.Listen(cfg.ListenAddr) }()
+	go func() { errc <- app.Listener(listener) }()
 	log.Info("server.listening", "listen_addr", cfg.ListenAddr)
 	select {
 	case <-ctx.Done():

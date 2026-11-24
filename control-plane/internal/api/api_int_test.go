@@ -183,7 +183,9 @@ func (e *env) pipeline(tok string) (project, dataset, dsv, model string) {
 		if err := store.CompleteDatasetValidation(context.Background(), q, dsvID, true, []byte(`{"row_count":512}`)); err != nil {
 			return err
 		}
-		return store.Transition(context.Background(), q, job, queue.Queued, queue.Succeeded, nil, store.Patch{})
+		// The helper does not run a worker. End the synthetic validation job through a legal queue transition
+		// after applying the same aggregate validation result the worker completion hook would apply.
+		return store.Transition(context.Background(), q, job, queue.Queued, queue.Cancelled, nil, store.Patch{})
 	}); err != nil {
 		e.t.Fatal(err)
 	}

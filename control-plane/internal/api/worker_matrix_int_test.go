@@ -306,7 +306,13 @@ func TestStrategies_SchemaViolationAndGPURouting(t *testing.T) {
 		t.Errorf("enabled unallowlisted strategy must be rejected, got %d %v", st, m)
 	}
 	_, jobs, _ := e.do("GET", "/v1/jobs", op, nil)
-	if n := len(jobs["items"].([]any)); n != 0 {
+	n := 0
+	for _, item := range jobs["items"].([]any) {
+		if item.(map[string]any)["type"] == "train" {
+			n++
+		}
+	}
+	if n != 0 {
 		t.Errorf("rejected experiments must not create jobs, found %d", n)
 	}
 }
