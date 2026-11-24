@@ -226,3 +226,17 @@ func TestStubStrategies_NotUnlearnCapable(t *testing.T) {
 		t.Fatalf("unknown path on known strategy: %+v %v", d, err)
 	}
 }
+
+func TestSupportsTrain_OnlyAllowlistedStrategies(t *testing.T) {
+	if !SupportsTrain("sisa", "1.1.0") {
+		t.Fatal("sisa must support train")
+	}
+	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain", "unknown"} {
+		if SupportsTrain(n, "0.1.0") || SupportsTrain(n, "9.9.9") {
+			t.Errorf("%s must not be train-capable", n)
+		}
+	}
+	if SupportsTrain("sisa", "not-a-version") {
+		t.Fatal("unparseable version must fail closed")
+	}
+}

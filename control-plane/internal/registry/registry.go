@@ -17,6 +17,7 @@ import (
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/jobspec"
+	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
@@ -352,6 +353,20 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 				return err
 			}
 			strat, specVersion, hardware = &si, queue.SpecVersionSISATrain, si.MinHardware
+			// Order (ADR-0004): hardware 422 first so the missing capability is named (lethe.md §9.6), then the
+			// platform train-capability allowlist, then spec validation. Fail closed on every step.
+			if hardware == "gpu" {
+				n, err := s.Sched.GPUWorkers(ctx, q, in.Backend)
+				if err != nil {
+					return err
+				}
+				if n == 0 {
+					return scheduler.ErrHardwareUnavailable
+				}
+			}
+			if !policy.SupportsTrain(si.Name, si.Version) {
+				return ErrValidation
+			}
 		}
 		jobID, slot := uuid.New(), uuid.New()
 		spec, err := json.Marshal(queue.Spec{Kind: "train", ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID,

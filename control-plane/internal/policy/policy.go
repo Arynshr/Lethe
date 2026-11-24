@@ -78,6 +78,17 @@ func less(a, b [3]int) bool {
 	return false
 }
 
+// trainStrategies is the platform-constant allowlist of strategies able to execute strategy train jobs. A strategy
+// absent here (every Phase 3 stub) can be registered and even enabled but never receives a train job.
+var trainStrategies = map[string][3]int{"sisa": {1, 0, 0}}
+
+// SupportsTrain reports whether (name, version) can execute strategy train jobs (ADR-0004 §1).
+func SupportsTrain(name, version string) bool {
+	floor, ok := trainStrategies[name]
+	v, vok := ParseVersion(version)
+	return ok && vok && !less(v, floor)
+}
+
 // SupportsUnlearn reports whether (name, version) can execute repair unlearning.
 func SupportsUnlearn(name, version string) bool {
 	sp, ok := unlearnStrategies[name]
