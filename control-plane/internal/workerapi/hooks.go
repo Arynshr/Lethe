@@ -55,3 +55,18 @@ type RepairHooks interface {
 	OnCompleted(ctx context.Context, q store.Q, c Completed) error
 	OnJobEnded(ctx context.Context, q store.Q, job uuid.UUID, code string) error
 }
+
+// DriftHooks records a completed drift_check (event + optional system repair) inside the completion transaction.
+type DriftHooks interface {
+	OnDriftChecked(ctx context.Context, q store.Q, c Completed) error
+}
+
+// validDriftMetrics requires both KS metrics, each a probability-scale value (SEC-WRK-05; NaN/Inf already rejected).
+func validDriftMetrics(m map[string]float64) bool {
+	if len(m) != 2 {
+		return false
+	}
+	s, ok1 := m["drift_score"]
+	p, ok2 := m["drift_p_value"]
+	return ok1 && ok2 && s >= 0 && s <= 1 && p >= 0 && p <= 1
+}

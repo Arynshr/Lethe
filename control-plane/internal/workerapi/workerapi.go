@@ -73,6 +73,7 @@ type Service struct {
 	Sleep   func(context.Context, time.Duration) // injected; tests never sleep
 	NewID   func() uuid.UUID
 	Repairs RepairHooks // nil only in tests that never run repair jobs
+	Drift   DriftHooks  // nil only in tests that never run drift jobs
 }
 
 // Caps are reported capability hints; they steer routing, never grant access (SEC-WRK-03).
@@ -207,6 +208,13 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 		} else {
 			invalid = checkSlots(jtype, spec, in)
 		}
+		if invalid == "" && jtype == "drift_check" {
+			if s.Drift == nil {
+				invalid = "no_drift_hooks"
+			} else if !validDriftMetrics(in.Metrics) {
+				invalid = "bad_metrics"
+			}
+		}
 		repairJob := jtype == "unlearn" || jtype == "evaluate"
 		if invalid == "" && repairJob {
 			if s.Repairs == nil {
@@ -253,6 +261,11 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 		}
 		for n, v := range in.Metrics {
 			if err := store.InsertMetric(ctx, q, job, n, v); err != nil {
+				return err
+			}
+		}
+		if jtype == "drift_check" {
+			if err := s.Drift.OnDriftChecked(ctx, q, completedOf(job, jtype, raw, spec, in)); err != nil {
 				return err
 			}
 		}
