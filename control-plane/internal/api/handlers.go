@@ -57,6 +57,7 @@ func (a *app) routeTable() []Route {
 		u("POST", "/v1/datasets", "operator", capSmall, a.createDataset),
 		u("GET", "/v1/datasets/:id", "viewer", 0, a.getDataset),
 		{Method: "POST", Path: "/v1/datasets/:id/versions", Chain: ChainUser, Role: "operator", BodyCap: a.Cfg.MaxUploadBytes, Limit: up, Handler: a.uploadVersion},
+		{Method: "POST", Path: "/v1/drift-events", Chain: ChainUser, Role: "operator", BodyCap: a.Cfg.MaxUploadBytes, Limit: up, Handler: a.uploadDriftBatch},
 		u("GET", "/v1/dataset-versions/:id", "viewer", 0, a.getDatasetVersion),
 		u("POST", "/v1/models", "operator", capSmall, a.createModel),
 		u("GET", "/v1/models/:id", "viewer", 0, a.getModel),

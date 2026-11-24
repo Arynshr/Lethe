@@ -166,7 +166,8 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	}
 	sched := &scheduler.Pull{Limit: cfg.AdmissionLimit, MaxRuntime: cfg.MaxRuntimeMs, SeenWithin: 5 * time.Minute}
 	agg := audit.NewAggregator(time.Minute, time.Now)
-	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New}
+	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New,
+		MaxDriftBytes: cfg.MaxUploadBytes, MinUpRate: 1024}
 	ui, err := frontend.FS()
 	if err != nil {
 		log.Error("boot.refused", "code", "ui_embed_failed")
@@ -177,7 +178,7 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		Reg:    &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1024, JobEnded: rs.OnJobEnded},
 		Repair: rs,
 		Worker: &workerapi.Service{DB: db, Sched: sched, Agg: agg, Log: log, Poll: 500 * time.Millisecond, MaxWait: 30 * time.Second,
-			Sleep: sleepCtx, NewID: uuid.New, Repairs: rs}}
+			Sleep: sleepCtx, NewID: uuid.New, Repairs: rs, Drift: rs}}
 	app, routes, err := api.New(deps)
 	if err == nil {
 		err = api.Verify(app, routes)
@@ -189,6 +190,18 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	sweeper := &scheduler.Sweeper{DB: db, Now: time.Now, StaleAfter: cfg.StaleAfter, Log: log, OnFailed: rs.OnJobEnded}
 	swDone := make(chan struct{})
 	go func() { defer close(swDone); sweeper.Run(ctx, cfg.SweepInterval) }()
+	mDone := make(chan struct{})
+	if cfg.MetricsAddr == "" {
+		close(mDone)
+	} else {
+		go func() {
+			defer close(mDone)
+			if err := api.ServeMetrics(ctx, cfg.MetricsAddr, api.MetricsHandler(api.NewDBMetricSource(db))); err != nil {
+				log.Error("metrics.failed", "code", "internal")
+			}
+		}()
+		log.Info("metrics.listening", "listen_addr", cfg.MetricsAddr)
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- app.Listen(cfg.ListenAddr) }()
 	log.Info("server.listening", "listen_addr", cfg.ListenAddr)
@@ -196,6 +209,7 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	case <-ctx.Done():
 		_ = app.ShutdownWithTimeout(35 * time.Second)
 		<-swDone
+		<-mDone
 		log.Info("server.stopped")
 		return 0
 	case err := <-errc:

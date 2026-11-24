@@ -20,7 +20,7 @@ const (
 
 // isAPIPath reports paths that must never be answered with the SPA (SEC-UI-05).
 func isAPIPath(p string) bool {
-	return p == "/v1" || strings.HasPrefix(p, "/v1/") || p == "/healthz" || p == "/readyz"
+	return p == "/v1" || strings.HasPrefix(p, "/v1/") || p == "/healthz" || p == "/readyz" || p == "/metrics"
 }
 
 // serveUI serves an embedded asset or the SPA shell for a non-API GET/HEAD. It returns handled=false when no UI is

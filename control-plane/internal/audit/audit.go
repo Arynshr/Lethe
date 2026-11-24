@@ -55,6 +55,10 @@ const (
 	RollbackApplied     = "rollback_applied"
 	ModelPromote        = "model_promote"
 	PolicyIndeterminate = "policy_indeterminate"
+
+	// Phase 3: drift. Enums and booleans only.
+	DriftSubmit   = "drift_submit"
+	DriftDetected = "drift_detected"
 )
 
 // allowed maps each action to the only metadata keys it may carry. Never add free-form keys,
@@ -72,6 +76,7 @@ var allowed = map[string][]string{
 	RepairReject: {}, RepairInfeasible: {"code"}, RepairFailed: {"code"}, RepairEvaluated: {},
 	PlanDenied: {"code", "attempt"}, ForgetApplied: {"guarantee", "path_taken", "forgotten", "unknown", "already_forgotten"},
 	RollbackApplied: {}, ModelPromote: {}, PolicyIndeterminate: {"reason"},
+	DriftSubmit: {"backend_type"}, DriftDetected: {"triggered", "repair"},
 }
 
 // Actions lists every action name (for the wording lint).
