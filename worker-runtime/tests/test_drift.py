@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from lethe_worker.drift import MIN_SAMPLES, ks_drift
 from lethe_worker.errors import InvalidResultError
 

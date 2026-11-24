@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from lethe_gradient_reversal.strategy import GradientReversal, StrategyNotImplementedError
+from lethe_gradient_reversal.strategy import (
+    GradientReversal,
+    StrategyNotImplementedError,
+)
 
 
 def test_manifest_is_valid_and_hardware_declared() -> None:
