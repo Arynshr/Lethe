@@ -20,6 +20,8 @@ type Repair struct {
 	Unknown, AlreadyForgotten, Forgotten, Submitted                *int
 	ApprovedAt                                                     *time.Time
 	CreatedAt                                                      time.Time
+
+	DriftEventID *uuid.UUID // set only for system-created drift repairs (insert-only; not part of repairCols)
 }
 
 const repairCols = `id, type, status, required_guarantee, project_id, target_model_id, base_model_version_id, requested_by,
@@ -39,10 +41,10 @@ func scanRepair(row interface{ Scan(...any) error }) (Repair, error) {
 // InsertRepair creates a repair. The partial unique index allows one live repair per model → ErrConflict.
 func InsertRepair(ctx context.Context, q Q, r Repair) error {
 	_, err := q.Exec(ctx, `INSERT INTO repair_requests (id, type, status, required_guarantee, project_id, target_model_id, base_model_version_id,
-		requested_by, base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id, reason, submitted_count)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		requested_by, base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id, reason, submitted_count, drift_event_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 		r.ID, r.Type, r.Status, r.RequiredGuarantee, r.ProjectID, r.TargetModelID, r.BaseModelVersionID, r.RequestedBy,
-		r.BaseDatasetVersionID, r.RollbackTo, r.StrategyID, r.IDListArtifactID, r.Reason, r.Submitted)
+		r.BaseDatasetVersionID, r.RollbackTo, r.StrategyID, r.IDListArtifactID, r.Reason, r.Submitted, r.DriftEventID)
 	if IsUnique(err) {
 		return ErrConflict
 	}

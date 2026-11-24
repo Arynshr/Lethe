@@ -26,6 +26,9 @@ type Service struct {
 	Sched      scheduler.Backend
 	Thresholds policy.Thresholds
 	NewID      func() uuid.UUID
+
+	MaxDriftBytes int64 // drift batch upload cap
+	MinUpRate     int64 // slow-upload floor (bytes/s), SEC-API-04
 }
 
 // ForgetInput is the validated create request. Actor identity comes from the principal, never the body (SEC-AUTHZ-03).
