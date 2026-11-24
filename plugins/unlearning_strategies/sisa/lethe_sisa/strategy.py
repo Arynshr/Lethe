@@ -2,7 +2,7 @@
 
 Exactness (lethe.md §7.5): forgetting retrains every shard containing a forgotten sample from scratch on
 exclusion-filtered data; unaffected shards stay bit-identical. Phase 1 ships sharded training with per-shard
-checkpoints (resume after a crash) and the exact `unlearn` primitive. Phase 2 (1.1.0) wires it into repair jobs:
+checkpoints (resume after a crash) and the exact `unlearn` primitive. Phase 2 (1.1.1) wires it into repair jobs:
 kept rows come from ctx.read_dataset
 (DataReader, exclusion always applied) with their ORIGINAL positions, so shard membership never changes.
 """
@@ -359,7 +359,7 @@ class Sisa:
             seed, max_iter, n0 = int(meta["seed"]), int(meta["max_iter"]), int(meta["n_original"])
             t = load(base)
         except (KeyError, ValueError) as e:
-            raise StrategyInputError("base model lacks SISA metadata (train it with strategy 1.1.0)") from e
+            raise StrategyInputError("base model lacks SISA metadata (train it with strategy 1.1.1)") from e
         template = meta.get("template", "logreg_softmax")
         if template == "mlp_small":
             required = {"w1", "b1", "w2", "b2", "classes"}

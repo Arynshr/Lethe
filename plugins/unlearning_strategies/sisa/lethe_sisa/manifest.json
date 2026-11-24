@@ -1,6 +1,6 @@
 {
   "name": "sisa",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "api_version": "v1",
   "manifest_schema_version": "v2",
   "min_hardware": "cpu",
@@ -52,7 +52,7 @@
                 "const": "sisa"
               },
               "version": {
-                "const": "1.1.0"
+                "const": "1.1.1"
               }
             }
           },
@@ -136,7 +136,7 @@
                 "const": "sisa"
               },
               "version": {
-                "const": "1.1.0"
+                "const": "1.1.1"
               }
             }
           },

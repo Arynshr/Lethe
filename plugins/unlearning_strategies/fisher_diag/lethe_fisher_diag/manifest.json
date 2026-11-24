@@ -1,6 +1,6 @@
 {
   "name": "fisher_diag",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api_version": "v1",
   "manifest_schema_version": "v2",
   "min_hardware": "cpu",
@@ -28,7 +28,7 @@
       "strategy": {
         "type": "object",
         "required": ["name", "version"],
-        "properties": {"name": {"const": "fisher_diag"}, "version": {"const": "1.0.0"}}
+        "properties": {"name": {"const": "fisher_diag"}, "version": {"const": "1.0.1"}}
       },
       "strategy_params": {"type": "object"}
     }

@@ -36,7 +36,7 @@ def test_fisher_is_diagonal_bounded_and_approximate() -> None:
     rows = Rows(x, y, np.arange(len(y), dtype=np.int64), len(y))
     strategy = FisherDiag()
     manifest = strategy.describe()
-    assert manifest["version"] == "1.0.0" and manifest["exact_unlearning"] is False
+    assert manifest["version"] == "1.0.1" and manifest["exact_unlearning"] is False
     out = strategy.execute(
         {
             "base_model": {"key": "models/m", "checksum": "0" * 64},

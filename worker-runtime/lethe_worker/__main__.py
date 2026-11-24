@@ -24,8 +24,8 @@ def main() -> int:
     except LetheError as e:
         log.error("boot.refused", extra={"fields": {"code": e.code}})
         return 1
-    except ValueError:
-        log.error("boot.refused", extra={"fields": {"code": "invalid_config"}})
+    except config.ConfigError as e:
+        log.error("boot.refused", extra={"fields": {"code": "invalid_config", "reason": str(e)}})
         return 1
     cfg.workdir_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     client = Client(cfg)

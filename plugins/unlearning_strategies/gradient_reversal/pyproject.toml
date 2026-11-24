@@ -1,6 +1,6 @@
 [project]
 name = "lethe-gradient-reversal"
-version = "1.0.0"
+version = "1.0.1"
 description = "bounded gradient ascent on the forget set"
 requires-python = ">=3.11"
 dependencies = ["lethe-unlearning-numpy"]

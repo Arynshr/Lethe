@@ -1,6 +1,6 @@
 {
   "name": "gradient_reversal",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api_version": "v1",
   "manifest_schema_version": "v2",
   "min_hardware": "cpu",
@@ -26,7 +26,7 @@
       "strategy": {
         "type": "object",
         "required": ["name", "version"],
-        "properties": {"name": {"const": "gradient_reversal"}, "version": {"const": "1.0.0"}}
+        "properties": {"name": {"const": "gradient_reversal"}, "version": {"const": "1.0.1"}}
       },
       "strategy_params": {"type": "object"}
     }

@@ -42,7 +42,7 @@ def fixture() -> tuple[bytes, Rows]:
 
 def test_manifest_v2_declares_bounded_compatibility() -> None:
     manifest = GradientReversal().describe()
-    assert manifest["version"] == "1.0.0" and manifest["manifest_schema_version"] == "v2"
+    assert manifest["version"] == "1.0.1" and manifest["manifest_schema_version"] == "v2"
     assert manifest["compatible_training_modes"] == ["standard"] and manifest["exact_unlearning"] is False
 
 
