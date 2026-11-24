@@ -77,15 +77,16 @@ Compare the digest against Docker Hub's official `postgres` page. Add the export
 
 ---
 
-## 4. Setup, start DB, migrate
+## 4. Initialize the local application
 
 ```
-make setup      # generates .env (0600, not printed), starts Postgres, creates roles
-make migrate    # applies migrations as lethe_migrator
+make init       # setup/reconcile DB roles, migrate, ensure admin, build embedded UI
+make doctor     # safe readiness check; after make demo-setup it also validates the worker token/plugins
 make test-grants   # proves lethe_app cannot UPDATE/DELETE/TRUNCATE audit_logs or run DDL
 make check-config  # validates config; prints non-secret settings only
 ```
-- `make setup` **refuses to overwrite** an existing `.env`. To start over: `make reset` (confirms, drops volumes and `.data/`).
+- `make setup` creates `.env` once and safely reuses it to repair roles if the PostgreSQL volume was replaced.
+- `make reset` confirms, drops volumes and `.data/`, and preserves `.env`; follow it with `make init`.
 - After a reboot / `wsl --shutdown`: `make dev` (restarts Postgres; data persists in the `pgdata` volume).
 - Port 5432 is bound to `127.0.0.1` only.
 
@@ -117,7 +118,30 @@ Integration tests create throwaway databases using the Postgres superuser URL de
 
 ## 6. Run the system manually
 
-Use three terminals, all at the repo root.
+Use three terminals, all at the repo root. First run `make init`, then:
+
+**Terminal A — server**
+
+```bash
+make serve
+```
+
+In another terminal prepare the protected demo identities/assets once (safe to rerun):
+
+```bash
+make demo-setup
+```
+
+**Terminal B — worker**
+
+```bash
+make worker-host
+```
+
+Open `http://127.0.0.1:8080`; protected demo login values are in `.data/demo/credentials.env`.
+
+The historical Phase 0 walkthrough below predates Parquet validation and is not a supported startup path for the
+evidence-first application. Use the Make targets above; the old section remains only as protocol history.
 
 **Terminal A — server**
 ```
