@@ -8,6 +8,8 @@ from safetensors.numpy import load
 
 from lethe_worker.datareader import Rows
 from lethe_worker.errors import InvalidResultError
+from lethe_worker.statistics import classification_values, percentile_interval
+from lethe_worker.templates import Params, probabilities, train
 
 MAX_MIA_SAMPLES = 2000
 
@@ -110,3 +112,249 @@ def evaluate(base: bytes, candidate: bytes, retained: Rows, forgotten: Rows, see
     }
     check_ranges(m)
     return m
+
+
+def baseline(
+    model: bytes, sets: dict[str, Rows], *, seed: int, bootstrap_b: int, confidence: float
+) -> dict[str, float]:
+    """Frozen val/test evidence. Only aggregate point/CI/n values leave the worker."""
+    result: dict[str, float] = {}
+    for set_index, (set_name, rows) in enumerate(sorted(sets.items())):
+        values = classification_values(probabilities(model, rows.x), rows.y)
+        for metric_index, (metric, per_sample) in enumerate(sorted(values.items())):
+            point, low, high, n = percentile_interval(
+                per_sample,
+                lambda sample: float(np.mean(sample)),
+                seed=seed + set_index * 100 + metric_index,
+                samples=bootstrap_b,
+                confidence=confidence,
+            )
+            prefix = f"base.{set_name}.{metric}"
+            result.update({prefix: point, f"{prefix}.ci_low": low, f"{prefix}.ci_high": high, f"{prefix}.n": float(n)})
+    return result
+
+
+def _interval(
+    result: dict[str, float], name: str, values: np.ndarray, *, seed: int, samples: int, confidence: float
+) -> None:
+    point, low, high, n = percentile_interval(
+        values, lambda sample: float(np.mean(sample)), seed=seed, samples=samples, confidence=confidence
+    )
+    result.update({name: point, f"{name}.ci_low": low, f"{name}.ci_high": high, f"{name}.n": float(n)})
+
+
+def influence_precheck(
+    model: bytes,
+    forgotten: Rows,
+    retained: Rows,
+    holdout: Rows,
+    *,
+    seed: int,
+    bootstrap_b: int,
+    confidence: float,
+    probe: tuple[list[int], list[float], int] | None = None,
+) -> dict[str, float]:
+    """Aggregate-only pre-check evidence; MIA remains explicitly a weak signal."""
+    result: dict[str, float] = {}
+    probabilities_by_set = {
+        "forget": probabilities(model, forgotten.x),
+        "retain": probabilities(model, retained.x),
+        "holdout": probabilities(model, holdout.x),
+    }
+    losses: dict[str, np.ndarray] = {}
+    accuracy: dict[str, np.ndarray] = {}
+    for index, (name, rows) in enumerate((("forget", forgotten), ("retain", retained), ("holdout", holdout))):
+        prob = probabilities_by_set[name]
+        losses[name] = -np.log(np.clip(prob[np.arange(len(rows.y)), rows.y], 1e-12, 1.0))
+        accuracy[name] = (np.argmax(prob, axis=1) == rows.y).astype(np.float64)
+        _interval(
+            result,
+            f"base.{name}.accuracy",
+            accuracy[name],
+            seed=seed + index * 10,
+            samples=bootstrap_b,
+            confidence=confidence,
+        )
+        _interval(
+            result,
+            f"base.{name}.log_loss",
+            losses[name],
+            seed=seed + index * 10 + 1,
+            samples=bootstrap_b,
+            confidence=confidence,
+        )
+    rng = np.random.default_rng(seed + 100)
+    loss_gap = np.empty(bootstrap_b, dtype=np.float64)
+    acc_gap = np.empty(bootstrap_b, dtype=np.float64)
+    for index in range(bootstrap_b):
+        fi = rng.integers(0, len(forgotten.y), len(forgotten.y))
+        hi = rng.integers(0, len(holdout.y), len(holdout.y))
+        loss_gap[index] = float(losses["holdout"][hi].mean() - losses["forget"][fi].mean())
+        acc_gap[index] = float(accuracy["forget"][fi].mean() - accuracy["holdout"][hi].mean())
+    for name, values in (("influence.loss_gap", loss_gap), ("influence.acc_gap", acc_gap)):
+        result.update(
+            {
+                name: float(values.mean()),
+                f"{name}.ci_low": float(np.quantile(values, (1 - confidence) / 2)),
+                f"{name}.ci_high": float(np.quantile(values, 1 - (1 - confidence) / 2)),
+                f"{name}.n": float(min(len(forgotten.y), len(holdout.y))),
+            }
+        )
+    threshold = float(np.median(losses["retain"]))
+    mia_samples = (losses["forget"] <= threshold).astype(np.float64)
+    point, low, high, n = percentile_interval(
+        mia_samples,
+        lambda sample: abs(float(np.mean(sample)) - 0.5),
+        seed=seed + 200,
+        samples=bootstrap_b,
+        confidence=confidence,
+    )
+    result.update(
+        {
+            "influence.mia_advantage": point,
+            "influence.mia_advantage.ci_low": low,
+            "influence.mia_advantage.ci_high": high,
+            "influence.mia_advantage.n": float(n),
+        }
+    )
+    if probe is not None:
+        indices, values, target = probe
+        eligible = holdout.y != target
+        if eligible.any():
+            triggered = holdout.x[eligible].copy()
+            triggered[:, indices] = np.asarray(values, dtype=np.float32)
+            asr = (np.argmax(probabilities(model, triggered), axis=1) == target).astype(np.float64)
+            _interval(result, "base.probe.asr", asr, seed=seed + 300, samples=bootstrap_b, confidence=confidence)
+    return result
+
+
+def candidate_evaluation(
+    base_model: bytes,
+    candidate_model: bytes,
+    retained: Rows,
+    forgotten: Rows,
+    holdout: Rows,
+    *,
+    template: str,
+    parameters: Params,
+    seed: int,
+    bootstrap_b: int,
+    confidence: float,
+    probe: tuple[list[int], list[float], int] | None = None,
+) -> dict[str, float]:
+    """Compare base/candidate with an ephemeral reference retrain; only aggregate evidence is returned."""
+    reference_model, _ = train(template, retained.x, retained.y, parameters)  # type: ignore[arg-type]
+    models = {"base": base_model, "cand": candidate_model, "ref": reference_model}
+    sets = {"forget": forgotten, "retain": retained, "holdout": holdout}
+    per_sample: dict[tuple[str, str, str], np.ndarray] = {}
+    result: dict[str, float] = {}
+    offset = 0
+    for subject, model in models.items():
+        for set_name, rows in sets.items():
+            values = classification_values(probabilities(model, rows.x), rows.y)
+            for metric in ("accuracy", "log_loss"):
+                samples = values[metric]
+                per_sample[(subject, set_name, metric)] = samples
+                _interval(
+                    result,
+                    f"{subject}.{set_name}.{metric}",
+                    samples,
+                    seed=seed + offset,
+                    samples=bootstrap_b,
+                    confidence=confidence,
+                )
+                offset += 1
+    for set_name in sets:
+        for metric in ("accuracy", "log_loss"):
+            _interval(
+                result,
+                f"delta.{set_name}.{metric}",
+                per_sample[("cand", set_name, metric)] - per_sample[("base", set_name, metric)],
+                seed=seed + offset,
+                samples=bootstrap_b,
+                confidence=confidence,
+            )
+            offset += 1
+            _interval(
+                result,
+                f"gap.{set_name}.{metric}",
+                per_sample[("cand", set_name, metric)] - per_sample[("ref", set_name, metric)],
+                seed=seed + offset,
+                samples=bootstrap_b,
+                confidence=confidence,
+            )
+            offset += 1
+    rng = np.random.default_rng(seed + 800)
+    for subject in models:
+        forget_loss = per_sample[(subject, "forget", "log_loss")]
+        retain_loss = per_sample[(subject, "retain", "log_loss")]
+        threshold = float(np.median(retain_loss))
+        membership = (forget_loss <= threshold).astype(np.float64)
+        point, low, high, n = percentile_interval(
+            membership,
+            lambda sample: abs(float(np.mean(sample)) - 0.5),
+            seed=seed + offset,
+            samples=bootstrap_b,
+            confidence=confidence,
+        )
+        prefix = f"{subject}.forget.mia_advantage"
+        result.update({prefix: point, f"{prefix}.ci_low": low, f"{prefix}.ci_high": high, f"{prefix}.n": float(n)})
+        gaps = np.empty(bootstrap_b, dtype=np.float64)
+        forget_accuracy = per_sample[(subject, "forget", "accuracy")]
+        holdout_accuracy = per_sample[(subject, "holdout", "accuracy")]
+        for index in range(bootstrap_b):
+            fi = rng.integers(0, len(forget_accuracy), len(forget_accuracy))
+            hi = rng.integers(0, len(holdout_accuracy), len(holdout_accuracy))
+            gaps[index] = abs(float(forget_accuracy[fi].mean() - holdout_accuracy[hi].mean()))
+        prefix = f"{subject}.holdout.acc_gap"
+        result.update(
+            {
+                prefix: float(gaps.mean()),
+                f"{prefix}.ci_low": float(np.quantile(gaps, (1 - confidence) / 2)),
+                f"{prefix}.ci_high": float(np.quantile(gaps, 1 - (1 - confidence) / 2)),
+                f"{prefix}.n": float(min(len(forget_accuracy), len(holdout_accuracy))),
+            }
+        )
+        offset += 1
+    cand_probability = probabilities(candidate_model, holdout.x)
+    ref_probability = probabilities(reference_model, holdout.x)
+    divergence = 0.5 * np.abs(cand_probability - ref_probability).sum(axis=1)
+    _interval(
+        result,
+        "ref.holdout.prediction_divergence",
+        divergence,
+        seed=seed + offset,
+        samples=bootstrap_b,
+        confidence=confidence,
+    )
+    if probe is not None:
+        indices, values, target = probe
+        eligible = holdout.y != target
+        if eligible.any():
+            triggered = holdout.x[eligible].copy()
+            triggered[:, indices] = np.asarray(values, dtype=np.float32)
+            for subject, model in models.items():
+                asr = (np.argmax(probabilities(model, triggered), axis=1) == target).astype(np.float64)
+                _interval(
+                    result,
+                    f"{subject}.probe.asr",
+                    asr,
+                    seed=seed + offset,
+                    samples=bootstrap_b,
+                    confidence=confidence,
+                )
+                offset += 1
+    candidate_tensors, reference_tensors = load(candidate_model), load(reference_model)
+    parameter_names = set(candidate_tensors) - {"classes"}
+    if parameter_names == set(reference_tensors) - {"classes"} and all(
+        candidate_tensors[name].shape == reference_tensors[name].shape for name in parameter_names
+    ):
+        result["ref.param_l2"] = float(
+            np.sqrt(
+                sum(
+                    np.square(candidate_tensors[name].astype(np.float64) - reference_tensors[name]).sum()
+                    for name in parameter_names
+                )
+            )
+        )
+    return result
