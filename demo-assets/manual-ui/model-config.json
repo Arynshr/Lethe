@@ -1,0 +1,13 @@
+{
+  "name": "synthetic-backdoor-logreg",
+  "template": "logreg_softmax@1",
+  "training_mode": "sisa",
+  "parameters": {
+    "epochs": 25,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124,
+    "shards": 4
+  }
+}
