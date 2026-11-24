@@ -1,5 +1,5 @@
 {
-  "version": "v1",
+  "version": "v2",
   "roles": [
     "viewer",
     "operator",
@@ -131,6 +131,38 @@
     "forgotten_id_reintroduced": {
       "http": 409,
       "retryable": false
+    },
+    "no_detectable_influence": {
+      "http": 422,
+      "retryable": false
+    },
+    "evidence_insufficient": {
+      "http": 422,
+      "retryable": false
+    },
+    "hard_rule_failed": {
+      "http": 422,
+      "retryable": false
+    },
+    "resource_limit_exceeded": {
+      "http": 422,
+      "retryable": false
+    },
+    "strategy_ineligible": {
+      "http": 422,
+      "retryable": false
+    },
+    "duplicate_attempt": {
+      "http": 409,
+      "retryable": false
+    },
+    "attempt_budget_exhausted": {
+      "http": 409,
+      "retryable": false
+    },
+    "template_incompatible": {
+      "http": 422,
+      "retryable": false
     }
   },
   "log_events": [
@@ -150,7 +182,49 @@
     "repair.created",
     "repair.cancelled",
     "repair.infeasible",
-    "repair.evaluated"
+    "repair.evaluated",
+    "dataset.validated",
+    "evaluation.completed",
+    "precheck.completed",
+    "repair.attempt_created",
+    "repair.attempt_rejected"
+  ],
+  "evaluation_kind": [
+    "dataset_validation",
+    "baseline",
+    "influence_precheck",
+    "candidate"
+  ],
+  "justification_category": [
+    "data_subject_request",
+    "poisoned_data",
+    "backdoor",
+    "licence_revoked"
+  ],
+  "precheck_outcome": [
+    "influence_detected",
+    "no_detectable_influence",
+    "inconclusive"
+  ],
+  "rule_state": ["pass", "fail", "warning", "unavailable"],
+  "strategy_ineligibility": [
+    "disabled",
+    "template_incompatible",
+    "training_mode_incompatible",
+    "guarantee_unmet",
+    "requires_gpu",
+    "already_attempted",
+    "parameter_limit_exceeded"
+  ],
+  "residual_risk": [
+    "approximate_guarantee",
+    "weak_mia_signal",
+    "low_evidence",
+    "holdout_proxy",
+    "reference_not_proof",
+    "source_data_not_purged",
+    "backups_not_purged",
+    "operator_tuning_possible"
   ],
   "repair_type": [
     "forget",

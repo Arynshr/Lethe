@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 COMPOSE := docker compose -f deploy/compose.dev.yml --env-file .env
-.PHONY: demo-clean demo-phase2 demo-phase3 demo-fault setup dev down reset migrate test-grants psql check-config fmt format-check lint test test-int test-e2e demo fuzz-smoke supply-chain-check build-ui build check
+.PHONY: demo-clean demo-setup demo-phase2 demo-phase3 demo-fault setup dev down reset migrate test-grants psql check-config fmt format-check lint test test-int test-e2e demo fuzz-smoke supply-chain-check build-ui build check
 
 setup: ; @scripts/setup.sh
 dev: ; @$(COMPOSE) up -d --wait postgres
@@ -29,4 +29,5 @@ build: build-ui ; @go build ./...
 check: supply-chain-check format-check lint test test-int build
 
 demo-clean: ; @scripts/demo_cleanup.sh
+demo-setup: ; @mkdir -p .data/demo && uv run --project worker-runtime python scripts/generate_synthetic.py .data/demo/synthetic.parquet --manifest .data/demo/poison.json
 demo: ; @scripts/demo_cleanup.sh && scripts/demo.sh

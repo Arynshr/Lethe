@@ -1,0 +1,23 @@
+{
+  "version": "1",
+  "subjects": ["base", "cand", "ref"],
+  "sets": ["train", "val", "test", "forget", "retain", "holdout", "probe"],
+  "metrics": {
+    "accuracy": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "balanced_accuracy": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "macro_precision": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "macro_recall": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "macro_f1": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "log_loss": {"minimum": 0, "maximum": 1000000, "direction": "lower"},
+    "recall": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "mia_advantage": {"minimum": 0, "maximum": 0.5, "direction": "lower"},
+    "asr": {"minimum": 0, "maximum": 1, "direction": "lower"},
+    "loss_gap": {"minimum": -1000000, "maximum": 1000000, "direction": "lower"},
+    "acc_gap": {"minimum": -1, "maximum": 1, "direction": "lower"},
+    "prediction_divergence": {"minimum": 0, "maximum": 1, "direction": "lower"},
+    "param_l2": {"minimum": 0, "maximum": 1000000000000, "direction": "lower"},
+    "runtime_ms": {"minimum": 0, "maximum": 86400000, "direction": "lower"},
+    "count": {"minimum": 0, "maximum": 1073741824, "direction": "higher"}
+  },
+  "suffixes": ["ci_low", "ci_high", "n"]
+}
