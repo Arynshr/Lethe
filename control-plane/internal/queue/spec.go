@@ -14,6 +14,9 @@ const (
 	SpecVersionEvaluate    = "evaluate.v1"
 )
 
+// SpecVersionDriftCheck is job_spec_schema_version for drift_check jobs (Phase 3).
+const SpecVersionDriftCheck = "drift_check.v1"
+
 // ArtifactRef is an internal key + sha256 handed to a worker (never returned to users).
 type ArtifactRef struct {
 	Key      string `json:"key"`
@@ -101,4 +104,19 @@ type EvaluateSpec struct {
 // AllowedKinds enforces artifact kinds per job type (SEC-WRK-07).
 var AllowedKinds = map[string][]string{
 	"train": {"model"}, "unlearn": {"model", "exclusion_list"}, "evaluate": {"metrics_report"}, "drift_check": {"drift_report"},
+}
+
+// DriftSpec is the `drift_check.v1` job_spec: the head-dataset reference against an uploaded batch. Built only from DB
+// rows; Alpha is the server-owned significance level and the server derives `triggered` from it (never the worker).
+type DriftSpec struct {
+	Kind               string      `json:"kind"`
+	ProjectID          uuid.UUID   `json:"project_id"`
+	ModelID            uuid.UUID   `json:"model_id"`
+	BaseModelVersionID uuid.UUID   `json:"base_model_version_id"`
+	DatasetVersionID   uuid.UUID   `json:"dataset_version_id"`
+	Dataset            DatasetRef  `json:"dataset"`
+	Batch              ArtifactRef `json:"batch"`
+	Alpha              float64     `json:"alpha"`
+	Slots              []Slot      `json:"slots"`
+	CheckpointPrefix   string      `json:"checkpoint_prefix"`
 }

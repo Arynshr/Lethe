@@ -78,6 +78,12 @@ func less(a, b [3]int) bool {
 	return false
 }
 
+// Bounds for the drift significance level (configuration default, optional per-upload override).
+const (
+	DriftAlphaMin = 1e-6
+	DriftAlphaMax = 0.1
+)
+
 // trainStrategies is the platform-constant allowlist of strategies able to execute strategy train jobs. A strategy
 // absent here (every Phase 3 stub) can be registered and even enabled but never receives a train job.
 var trainStrategies = map[string][3]int{"sisa": {1, 0, 0}}
@@ -329,10 +335,10 @@ func CheckApproval(in ApprovalInput) error {
 			return ErrDenied
 		}
 		return nil
-	case "rollback":
+	case "rollback", "drift": // a drift repair is a system-requested rollback to a safe prior version (ADR-0005 B)
 		return RollbackSafe(in.TargetSeq, in.HeadSeq)
 	}
-	return ErrIndeterminate // drift approval is Phase 3
+	return ErrIndeterminate
 }
 
 // Thresholds are tentative advisory limits (lethe.md §17.3); configuration, never auto-approving.
