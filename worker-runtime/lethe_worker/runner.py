@@ -23,14 +23,16 @@ from lethe_worker.client import ApiError, Client, PlanDeniedError, StaleAttemptE
 from lethe_worker.config import WorkerConfig
 from lethe_worker.ctx import JobCtx
 from lethe_worker.datareader import parse_id_list
+from lethe_worker.drift import bounded, ks_drift, load_batch
 from lethe_worker.errors import LetheError
 from lethe_worker.evaluation import evaluate
-from lethe_worker.models import Claim, EvaluateSpec, StrategySpec, TrainSpec, UnlearnSpec
+from lethe_worker.models import Claim, DriftSpec, EvaluateSpec, StrategySpec, TrainSpec, UnlearnSpec
 from lethe_worker.strategies import Strategy, StrategyKey
 from lethe_worker.train import fit
 from lethe_worker.uri import validate_key
 
 MAX_MODEL_BYTES = 64 << 20
+MAX_BATCH_BYTES = 64 << 20
 MAX_IDLIST_BYTES = 32 << 20
 
 log = logging.getLogger("lethe.worker")
@@ -194,6 +196,10 @@ class Runner:
             if hb is None:
                 raise LetheError("unsupported", "repair jobs need a live lease", retryable=False)
             return self._execute_evaluate(claim, hb)
+        if claim.type == "drift_check" and claim.job_spec_schema_version == "drift_check.v1":
+            if hb is None:
+                raise LetheError("unsupported", "drift jobs need a live lease", retryable=False)
+            return self._execute_drift(claim, hb)
         if claim.type != "train" or claim.job_spec_schema_version != "train.v1":
             raise LetheError("unsupported", "unsupported job", retryable=False)
         try:
@@ -256,6 +262,23 @@ class Runner:
             "metrics": out["metrics"],
             "artifacts": out["artifacts"],
             "exclusion_superset_verified": cls.superset_verified(),
+        }
+
+    def _execute_drift(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
+        try:
+            spec = DriftSpec.model_validate_json(json.dumps(claim.job_spec))
+        except ValidationError as e:
+            raise LetheError("unsupported", "unsupported spec", retryable=False) from e
+        ctx = self._ctx(claim, spec.checkpoint_prefix, {}, hb)
+        ds = spec.dataset.model_dump(mode="json")
+        reference = ctx.reader.read(ds, ds.get("exclusion"))  # DataReader: exclusion always applied
+        batch = load_batch(ctx.read_input(spec.batch.key, spec.batch.checksum, MAX_BATCH_BYTES, "drift"))
+        res = ks_drift(bounded(reference.x), bounded(batch), alpha=spec.alpha)
+        return {
+            "attempt": claim.attempt,
+            "path_taken": "drift_check",
+            "metrics": {"drift_score": res.score, "drift_p_value": res.p_value},  # the server derives `triggered`
+            "artifacts": [],
         }
 
     def _execute_evaluate(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
