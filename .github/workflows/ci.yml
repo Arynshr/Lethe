@@ -24,14 +24,19 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with: { go-version-file: go.mod }
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-      - run: go mod verify && (cd worker-runtime && uv sync --frozen)
+      - run: go mod verify && (cd worker-runtime && uv sync --frozen) && (cd frontend && npm ci --ignore-scripts)
       - name: Audit dependencies
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
           (cd worker-runtime && uvx --from pip-audit==2.10.1 pip-audit --path "$(.venv/bin/python -c 'import site; print(site.getsitepackages()[0])')")
+          (cd frontend && npm audit --audit-level=high)
       - run: make setup && make migrate
       - run: make check
+      - name: Scan frontend bundle
+        run: |
+          test -z "$(find frontend/dist -type f -name '*.map' -print -quit)"
+          ! grep -RIE '(BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|REPLACE_ME)' frontend/dist
       - run: make fuzz-smoke
       - name: Stop services
         if: always()
