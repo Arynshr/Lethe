@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 COMPOSE := docker compose -f deploy/compose.dev.yml --env-file .env
-.PHONY: demo-clean demo-phase2 demo-fault setup dev down reset migrate test-grants psql check-config fmt format-check lint test test-int test-e2e demo fuzz-smoke supply-chain-check build-ui build check
+.PHONY: demo-clean demo-phase2 demo-phase3 demo-fault setup dev down reset migrate test-grants psql check-config fmt format-check lint test test-int test-e2e demo fuzz-smoke supply-chain-check build-ui build check
 
 setup: ; @scripts/setup.sh
 dev: ; @$(COMPOSE) up -d --wait postgres
@@ -18,9 +18,10 @@ format-check: ; @test -z "$$(gofmt -l control-plane compute-adapters)" && (cd wo
 lint: ; @go vet ./... && scripts/static_gates.sh && (cd worker-runtime && uv run --no-sync ruff check . && uv run --no-sync pyright) && (cd frontend && npm run lint)
 test: ; @go test -race -count=1 ./... && (cd worker-runtime && uv run --no-sync pytest -q)
 test-int: ; @scripts/test_int.sh ./...
-test-e2e: demo demo-fault demo-phase2
+test-e2e: demo demo-fault demo-phase2 demo-phase3
 demo-fault: ; @scripts/demo_cleanup.sh && scripts/demo_fault.sh
 demo-phase2: ; @scripts/demo_cleanup.sh && scripts/demo_phase2.sh
+demo-phase3: ; @scripts/demo_cleanup.sh && bash scripts/demo_phase3.sh
 fuzz-smoke: ; @go test -race -count=1 -run "Adversarial|Abuse" ./control-plane/internal/store ./control-plane/internal/workerapi ./control-plane/internal/api
 supply-chain-check: ; @bash scripts/check_pins.sh
 build-ui: ; @cd frontend && npm run build
