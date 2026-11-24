@@ -2,7 +2,10 @@ import { useState } from "react";
 import { ApiError } from "../../api/client";
 import { api } from "../../api/endpoints";
 import type { Session } from "../../api/types";
-import { Btn, ErrorNote, Field, PageHead, Table } from "../../components/ui";
+import { Btn, ErrorNote, Field, PageHead, Status, Table } from "../../components/ui";
+import { defaultsFor, ParameterFields } from "../../components/parameter-fields";
+import type { ParameterSchema } from "../../api/types";
+import { UUID } from "../../lib/format";
 import { go } from "../../lib/router";
 import { can } from "../../lib/roles";
 import { useQuery } from "../../lib/use-query";
@@ -32,21 +35,40 @@ export function ProjectsModels({ session }: { session: Session }) {
 
 export function DataTrain({ session }: { session: Session }) {
   const projects = useQuery(() => api.projects(), []);
+  const templates = useQuery(() => api.templates(), []);
+  const strategies = useQuery(() => api.strategies(), []);
   const [projectId, setProjectId] = useState(""); const [datasetName, setDatasetName] = useState("");
   const [datasetId, setDatasetId] = useState(""); const [parent, setParent] = useState(""); const [file, setFile] = useState<File | null>(null);
   const [modelId, setModelId] = useState(""); const [datasetVersionId, setDatasetVersionId] = useState("");
-  const [template, setTemplate] = useState("logreg_softmax"); const [mode, setMode] = useState("standard");
+  const model = useQuery(() => UUID.test(modelId) ? api.model(modelId) : Promise.resolve(null), [modelId]);
+  const [params, setParams] = useState<Record<string, number | string>>({});
+  const [validation, setValidation] = useState<Record<string, unknown> | null>(null);
   const [job, setJob] = useState(""); const [error, setError] = useState<ApiError | null>(null);
   const createDataset = async () => { try { const out = await api.createDataset(projectId, datasetName); setDatasetId(out.id); } catch (e) { setError(e as ApiError); } };
   const upload = async () => { if (!file) return; try { const out = await api.uploadDataset(datasetId, file, parent || undefined); setDatasetVersionId(String(out.id)); } catch (e) { setError(e as ApiError); } };
-  const train = async () => { try { const out = await api.train({ project_id: projectId, model_id: modelId, dataset_version_id: datasetVersionId, backend_type: "local", template_name: template, template_version: "1", training_mode: mode,
-      params: { seed: 7, epochs: 25, batch_size: 128, learning_rate: 0.05, l2: 0.0001, hidden_units: 32, shards: mode === "sisa" ? 4 : 0, max_iter: 100, shard_delay_ms: 0 } }); setJob(out.job_id); } catch (e) { setError(e as ApiError); } };
+  const template = templates.data?.templates.find((item) => item.name === model.data?.template_name && item.version === model.data?.template_version);
+  const schema: ParameterSchema = template?.parameter_schema ?? {};
+  const train = async () => { try {
+    if (!model.data?.template_name || !model.data.template_version || !model.data.training_mode) throw new ApiError("validation_failed", "Open a templated model before training");
+    const sisa = strategies.data?.items.find((item) => item.name === "sisa" && item.enabled);
+    if (model.data.training_mode === "sisa" && !sisa) throw new ApiError("strategy_ineligible", "The SISA strategy is not enabled");
+    const out = await api.train({ project_id: projectId, model_id: modelId, dataset_version_id: datasetVersionId, backend_type: "local",
+      template_name: model.data.template_name, template_version: model.data.template_version, training_mode: model.data.training_mode,
+      ...(sisa && model.data.training_mode === "sisa" ? { strategy_id: sisa.id } : {}),
+      params: { ...defaultsFor(schema), ...params, max_iter: 100, shard_delay_ms: 0, shards: model.data.training_mode === "sisa" ? Number(params.shards ?? 4) : 0 } });
+    setJob(out.job_id);
+  } catch (e) { setError(e as ApiError); } };
+  const refreshValidation = async () => { try { setValidation(await api.datasetVersion(datasetVersionId)); } catch (e) { setError(e as ApiError); } };
   return <><PageHead title="Datasets and training" sub="Upload Parquet, wait for validation, then train" /><ErrorNote error={error} />
     {!can(session, "operator") ? <div className="empty">Operator access is required.</div> : <div className="grid2">
       <div className="card"><h2>1 · Dataset</h2><Field label="Project"><select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">Select…</option>{projects.data?.items.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}</select></Field><Field label="Dataset name"><input className="input" value={datasetName} onChange={(e) => setDatasetName(e.target.value)} /></Field><Btn disabled={!projectId || !datasetName} onClick={() => void createDataset()}>Create</Btn><Field label="Dataset ID"><input className="input mono" value={datasetId} onChange={(e) => setDatasetId(e.target.value)} /></Field></div>
       <div className="card"><h2>2 · Upload version</h2><Field label="Parquet file"><input className="input" type="file" accept=".parquet,application/octet-stream" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field><Field label="Parent version (for append)"><input className="input mono" value={parent} onChange={(e) => setParent(e.target.value)} /></Field><Btn disabled={!datasetId || !file} onClick={() => void upload()}>Upload and validate</Btn><Field label="Dataset version ID"><input className="input mono" value={datasetVersionId} onChange={(e) => setDatasetVersionId(e.target.value)} /></Field></div>
-      <div className="card"><h2>3 · Train</h2><Field label="Model ID"><input className="input mono" value={modelId} onChange={(e) => setModelId(e.target.value)} /></Field><Field label="Template"><select className="select" value={template} onChange={(e) => setTemplate(e.target.value)}><option value="logreg_softmax">logreg_softmax@1</option><option value="mlp_small">mlp_small@1</option></select></Field><Field label="Mode"><select className="select" value={mode} onChange={(e) => setMode(e.target.value)}><option value="standard">standard</option><option value="sisa">sisa</option></select></Field><Btn kind="primary" disabled={!projectId || !modelId || !datasetVersionId} onClick={() => void train()}>Start training</Btn>{job && <p className="hint">Job <button className="link" onClick={() => go(`jobs/${job}`)}>{job}</button></p>}</div>
-      <div className="card"><h2>Validation status</h2><p className="hint">Open the returned dataset version or Jobs screen to inspect aggregate validation. Training is server-gated until status is <b>valid</b>.</p>{datasetVersionId && <Btn onClick={() => void api.datasetVersion(datasetVersionId).then((v) => window.alert(JSON.stringify(v, null, 2))).catch((e) => setError(e as ApiError))}>Refresh validation</Btn>}</div>
+      <div className="card"><h2>3 · Train</h2><Field label="Model ID"><input className="input mono" value={modelId} onChange={(e) => setModelId(e.target.value.trim())} /></Field>
+        {model.data && <p className="hint">{model.data.template_name}@{model.data.template_version} · {model.data.training_mode}</p>}
+        {template && <ParameterFields schema={schema} values={params} onChange={setParams} omit={model.data?.training_mode === "standard" ? ["shards"] : []} />}
+        <Btn kind="primary" disabled={!projectId || !model.data || !datasetVersionId || !template} onClick={() => void train()}>Start training</Btn>{job && <p className="hint">Job <button className="link" onClick={() => go(`jobs/${job}`)}>{job}</button></p>}</div>
+      <div className="card"><h2>Validation status</h2><p className="hint">Training remains server-gated until validation is valid.</p>{datasetVersionId && <Btn onClick={() => void refreshValidation()}>Refresh validation</Btn>}
+        {validation && <dl className="kv"><dt>Status</dt><dd><Status value={String(validation.validation_status ?? "pending")} /></dd><dt>Summary</dt><dd><pre className="mono wrap">{JSON.stringify(validation.validation_summary ?? {}, null, 2)}</pre></dd></dl>}</div>
     </div>}
   </>;
 }

@@ -1,5 +1,5 @@
 import { request, upload } from "./client";
-import type { AuditRow, EligibleStrategy, Evaluation, EvidenceReport, Job, Model, ModelVersion, NewRepairInput, Page, Project, Repair, Session, Strategy } from "./types";
+import type { AuditRow, EligibleStrategy, Evaluation, EvidenceReport, Job, Model, ModelTemplate, ModelVersion, NewRepairInput, Page, Project, Repair, Session, Strategy } from "./types";
 
 const q = (cursor?: string, limit = 50) => `?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
 
@@ -11,7 +11,7 @@ export const api = {
   dataset: (id: string) => request<{ id: string; project_id: string; name: string; head_version_id: string | null }>("GET", `/v1/datasets/${id}`),
   datasetVersion: (id: string) => request<Record<string, unknown>>("GET", `/v1/dataset-versions/${id}`),
   uploadDataset: (id: string, file: File, parent?: string) => upload<Record<string, unknown>>(`/v1/datasets/${id}/versions`, file, parent),
-  templates: () => request<{ version: string; templates: Array<Record<string, unknown>> }>("GET", "/v1/model-templates"),
+  templates: () => request<{ version: string; templates: ModelTemplate[] }>("GET", "/v1/model-templates"),
   createModel: (body: Record<string, unknown>) => request<{ id: string }>("POST", "/v1/models", { body }),
   train: (body: Record<string, unknown>) => request<{ experiment_id: string; job_id: string; status: string }>("POST", "/v1/experiments", { body, idempotent: true }),
   repairs: (c?: string) => request<Page<Repair>>("GET", `/v1/repair-requests${q(c)}`),

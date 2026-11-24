@@ -3,6 +3,7 @@ import { api } from "../../api/endpoints";
 import { ApiError } from "../../api/client";
 import type { EvidenceReport, Repair, Session } from "../../api/types";
 import { Btn, Confirm, ErrorNote, Field, Guarantee, PageHead, Status, Table } from "../../components/ui";
+import { defaultsFor, ParameterFields } from "../../components/parameter-fields";
 import { label, short, when } from "../../lib/format";
 import { can } from "../../lib/roles";
 import { useQuery } from "../../lib/use-query";
@@ -95,7 +96,8 @@ export function RepairDetail({ id, session }: { id: string; session: Session }) 
   const r = q.data;
   const eligible = useQuery(() => r ? api.eligibleStrategies(r.base_model_version_id, r.required_guarantee) : Promise.resolve({ items: [] }), [r?.base_model_version_id, r?.required_guarantee]);
   const [strategy, setStrategy] = useState("");
-  const [params, setParams] = useState("{}");
+  const [params, setParams] = useState<Record<string, number | string>>({});
+  const selectedStrategy = eligible.data?.items.find((item) => item.id === strategy);
 
   const act = (fn: () => Promise<void>) => async () => {
     setError(null);
@@ -109,11 +111,10 @@ export function RepairDetail({ id, session }: { id: string; session: Session }) 
   const retry = async () => {
     setError(null);
     try {
-      const parsed = JSON.parse(params) as Record<string, unknown>;
       const out = await api.createRepair({ type: "forget", project_id: r.project_id, model_id: r.target_model_id,
-        required_guarantee: r.required_guarantee, backend_type: "local", retry_of_repair_id: r.id, strategy_id: strategy, strategy_params: parsed });
+        required_guarantee: r.required_guarantee, backend_type: "local", retry_of_repair_id: r.id, strategy_id: strategy, strategy_params: params });
       window.location.hash = `#/repairs/${out.id}`;
-    } catch (e) { setError(e instanceof ApiError ? e : new ApiError("validation_failed", "Strategy parameters must be valid JSON")); }
+    } catch (e) { setError(e instanceof ApiError ? e : new ApiError("validation_failed", "Strategy parameters are invalid")); }
   };
 
   return (
@@ -151,9 +152,9 @@ export function RepairDetail({ id, session }: { id: string; session: Session }) 
           <td>{item.eligible ? <span className="badge ok">Eligible</span> : <span className="badge bad">{item.reason === "requires_gpu" ? "Requires GPU — unavailable on CPU" : label(item.reason ?? "ineligible")}</span>}</td></tr>)}
       </Table></div>
       {retryable && can(session, "operator") && <div className="card"><h2>Create another attempt</h2>
-        <Field label="Eligible strategy"><select className="select" value={strategy} onChange={(e) => setStrategy(e.target.value)}><option value="">Select…</option>
+        <Field label="Eligible strategy"><select className="select" value={strategy} onChange={(e) => { const id = e.target.value; setStrategy(id); const item = eligible.data?.items.find((x) => x.id === id); setParams(defaultsFor(item?.parameter_schema ?? {})); }}><option value="">Select…</option>
           {(eligible.data?.items ?? []).filter((item) => item.eligible).map((item) => <option value={item.id} key={item.id}>{item.name}@{item.version}</option>)}</select></Field>
-        <Field label="Strategy parameters" hint="Bounded by the server manifest"><textarea className="area" value={params} onChange={(e) => setParams(e.target.value)} /></Field>
+        {selectedStrategy && <ParameterFields schema={selectedStrategy.parameter_schema} values={params} onChange={setParams} />}
         <Btn kind="primary" disabled={!strategy} onClick={() => void retry()}>Create attempt</Btn>
       </div>}
       <ErrorNote error={error} />
@@ -161,7 +162,7 @@ export function RepairDetail({ id, session }: { id: string; session: Session }) 
       <div className="row">
         {pending && can(session, "admin") && (
           <>
-            <Confirm kind="primary" disabled={isRequester} onConfirm={() => void act(() => api.approve(id))()}>Approve</Confirm>
+            <Confirm kind="primary" onConfirm={() => void act(() => api.approve(id))()}>Approve</Confirm>
             <Confirm kind="danger" onConfirm={() => void act(() => api.reject(id))()}>Reject</Confirm>
             {isRequester && <span className="hint">You requested this repair; a different admin must approve it.</span>}
           </>

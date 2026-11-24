@@ -29,6 +29,19 @@ export interface Job {
   error_code: string | null; created_at: string; updated_at: string; metrics?: Record<string, number>;
 }
 export interface Project { id: string; name: string; created_at: string }
+export interface ParameterRule {
+  type: "integer" | "number" | "enum";
+  minimum?: number;
+  maximum?: number;
+  default?: number | string;
+  enum?: string[];
+}
+export type ParameterSchema = Record<string, ParameterRule>;
+export interface ModelTemplate {
+  name: string; version: string; task: string; training_modes: string[];
+  max_features: number; max_classes: number; max_parameters: number;
+  parameter_schema: ParameterSchema;
+}
 export interface Model { id: string; project_id: string; name: string; current_version_id: string | null; template_name?: string; template_version?: string; training_mode?: string }
 export interface ModelVersion {
   id: string; model_id: string; version_no: number; status: string;
@@ -50,7 +63,7 @@ export interface NewRepairInput {
   strategy_id?: string; strategy_params?: Record<string, unknown>; retry_of_repair_id?: string;
   backdoor_probe?: { feature_indices: number[]; values: number[]; target_class: number };
 }
-export interface EligibleStrategy { id: string; name: string; version: string; eligible: boolean; reason: string | null; stored_guarantee: Guarantee; min_hardware: "cpu" | "gpu"; parameter_schema: Record<string, unknown> }
+export interface EligibleStrategy { id: string; name: string; version: string; eligible: boolean; reason: string | null; stored_guarantee: Guarantee; min_hardware: "cpu" | "gpu"; parameter_schema: ParameterSchema }
 export interface Evaluation { job_id: string; evaluation_kind: string; status: string; metrics: Record<string, number>; created_at: string }
 export interface EvidenceReport {
   repair: { id: string; status: string; attempt_no: number; attempts_total: number; justification_category: string; required_guarantee: string };
