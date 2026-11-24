@@ -107,6 +107,7 @@ Adversarial URI table must include: percent/double-encoded traversal, `.`/`..`/e
 - Forbidden APIs: pickle-family, `torch.load`, joblib, dill, cloudpickle, marshal, shelve, `numpy.load(allow_pickle=True)`, `yaml.load`, `eval`, `exec`, `subprocess`, `shell=True`, `verify=False`; Go `os/exec` import, `math/rand` for security.
 - Raw `UPDATE … SET status` outside the transition function; `SELECT *` on sensitive tables; string-built SQL.
 - `fmt.Print*` / `print()` for runtime output; `dangerouslySetInnerHTML`/`innerHTML`/`eval`/`new Function`/`document.write`.
+- Frontend source files matched by `.gitignore` (clean CI checkouts must contain every locally compiled module).
 - Wording lint; unannotated routes; `os.Getenv`/`os.environ` outside `config`.
 - Pins/lockfiles, gitleaks, govulncheck, pip-audit, npm audit, image scan (`security.md` §15.2).
 - `nolint`/`noqa` on security rules fails the PR unless an ADR is linked.

@@ -17,4 +17,11 @@ chk 'SELECT \*' '*.go' control-plane
 for ext in '*.ts' '*.tsx'; do
   chk 'localStorage|dangerouslySetInnerHTML|innerHTML|document\.write|new Function|eval\(' "$ext" frontend/src
 done
+# A broad ignore rule must not make local frontend sources disappear from clean CI checkouts.
+ignored_frontend=$(git ls-files --others --ignored --exclude-standard -- frontend/src)
+if [ -n "$ignored_frontend" ]; then
+  printf '%s\n' "$ignored_frontend"
+  echo "GATE FAIL: frontend source files are ignored by Git"
+  fail=1
+fi
 exit $fail
