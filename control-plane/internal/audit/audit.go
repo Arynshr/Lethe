@@ -43,18 +43,23 @@ const (
 	MaxRuntimeKill     = "max_runtime_exceeded"
 
 	// Phase 2: repair lifecycle. Wording never implies physical erasure (SEC-DATA-08): `forget_applied`.
-	RepairCreate        = "repair_create"
-	RepairCancel        = "repair_cancel"
-	RepairApprove       = "repair_approve"
-	RepairReject        = "repair_reject"
-	RepairInfeasible    = "repair_infeasible"
-	RepairFailed        = "repair_failed"
-	RepairEvaluated     = "repair_evaluated"
-	PlanDenied          = "plan_denied"
-	ForgetApplied       = "forget_applied"
-	RollbackApplied     = "rollback_applied"
-	ModelPromote        = "model_promote"
-	PolicyIndeterminate = "policy_indeterminate"
+	RepairCreate                 = "repair_create"
+	RepairCancel                 = "repair_cancel"
+	RepairApprove                = "repair_approve"
+	RepairReject                 = "repair_reject"
+	RepairInfeasible             = "repair_infeasible"
+	RepairFailed                 = "repair_failed"
+	RepairEvaluated              = "repair_evaluated"
+	PlanDenied                   = "plan_denied"
+	ForgetApplied                = "forget_applied"
+	RollbackApplied              = "rollback_applied"
+	ModelPromote                 = "model_promote"
+	PolicyIndeterminate          = "policy_indeterminate"
+	DatasetValidationCompleted   = "dataset_validation_completed"
+	BaselineEvaluationCompleted  = "baseline_evaluation_completed"
+	InfluencePrecheckCompleted   = "influence_precheck_completed"
+	RepairAttemptCreated         = "repair_attempt_created"
+	CandidateEvaluationCompleted = "candidate_evaluation_completed"
 
 	// Phase 3: drift. Enums and booleans only.
 	DriftSubmit   = "drift_submit"
@@ -77,6 +82,9 @@ var allowed = map[string][]string{
 	PlanDenied: {"code", "attempt"}, ForgetApplied: {"guarantee", "path_taken", "forgotten", "unknown", "already_forgotten"},
 	RollbackApplied: {}, ModelPromote: {}, PolicyIndeterminate: {"reason"},
 	DriftSubmit: {"backend_type"}, DriftDetected: {"triggered", "repair"},
+	DatasetValidationCompleted:  {"status", "row_count", "error_count"},
+	BaselineEvaluationCompleted: {}, InfluencePrecheckCompleted: {"outcome"},
+	RepairAttemptCreated: {"attempt_no"}, CandidateEvaluationCompleted: {},
 }
 
 // Actions lists every action name (for the wording lint).

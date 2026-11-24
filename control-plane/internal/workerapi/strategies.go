@@ -23,15 +23,20 @@ var (
 
 // Manifest is the strictly typed strategy manifest: data only, never executed (SEC-WRK-13).
 type Manifest struct {
-	Name             string          `json:"name"`
-	Version          string          `json:"version"`
-	APIVersion       string          `json:"api_version"`
-	MinHardware      string          `json:"min_hardware"`
-	ExactUnlearning  *bool           `json:"exact_unlearning"`
-	SupportedMetrics []string        `json:"supported_metrics"`
-	MaxStateBytes    *int64          `json:"max_state_bytes"`
-	MaxRuntimeMs     *int            `json:"max_runtime_ms"`
-	JobSpecSchema    json.RawMessage `json:"job_spec_schema"`
+	Name                    string          `json:"name"`
+	Version                 string          `json:"version"`
+	APIVersion              string          `json:"api_version"`
+	MinHardware             string          `json:"min_hardware"`
+	ExactUnlearning         *bool           `json:"exact_unlearning"`
+	SupportedMetrics        []string        `json:"supported_metrics"`
+	MaxStateBytes           *int64          `json:"max_state_bytes"`
+	MaxRuntimeMs            *int            `json:"max_runtime_ms"`
+	JobSpecSchema           json.RawMessage `json:"job_spec_schema"`
+	ManifestSchemaVersion   string          `json:"manifest_schema_version,omitempty"`
+	CompatibleTemplates     []string        `json:"compatible_templates,omitempty"`
+	CompatibleTrainingModes []string        `json:"compatible_training_modes,omitempty"`
+	MaxParameterCount       *int            `json:"max_parameter_count,omitempty"`
+	ParameterSchema         json.RawMessage `json:"parameter_schema,omitempty"`
 }
 
 // Validate rejects anything outside the manifest contract; unknown fields are already refused by the decoder.
@@ -49,6 +54,22 @@ func (m Manifest) Validate() error {
 	for _, s := range m.SupportedMetrics {
 		if !metricName.MatchString(s) {
 			return ErrInvalidPayload
+		}
+	}
+	if m.ManifestSchemaVersion != "" && m.ManifestSchemaVersion != "v2" {
+		return ErrInvalidPayload
+	}
+	if m.ManifestSchemaVersion == "v2" {
+		if len(m.CompatibleTemplates) == 0 || len(m.CompatibleTemplates) > 8 ||
+			len(m.CompatibleTrainingModes) == 0 || len(m.CompatibleTrainingModes) > 2 ||
+			m.MaxParameterCount == nil || *m.MaxParameterCount < 1 || *m.MaxParameterCount > 1_000_000 ||
+			len(bytes.TrimSpace(m.ParameterSchema)) < 2 || len(m.ParameterSchema) > maxSchemaBytes {
+			return ErrInvalidPayload
+		}
+		for _, mode := range m.CompatibleTrainingModes {
+			if mode != "standard" && mode != "sisa" {
+				return ErrInvalidPayload
+			}
 		}
 	}
 	return nil

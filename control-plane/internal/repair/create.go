@@ -7,11 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/google/uuid"
 
 	"lethe/control-plane/internal/audit"
-	"lethe/control-plane/internal/jobspec"
 	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/registry"
@@ -25,6 +25,7 @@ type Service struct {
 	FS         *store.FS
 	Sched      scheduler.Backend
 	Thresholds policy.Thresholds
+	Profile    queue.EvaluationProfile
 	NewID      func() uuid.UUID
 
 	MaxDriftBytes int64 // drift batch upload cap
@@ -37,6 +38,32 @@ type ForgetInput struct {
 	IDs                []string
 	Required, Reason   string
 	Backend            string
+	Justification      string
+	BackdoorProbe      *BackdoorProbe
+	StrategyPreference *uuid.UUID
+	StrategyParams     map[string]any
+	RetryOf            *uuid.UUID
+}
+
+// BackdoorProbe is bounded declarative data, never code or a loader (A-8).
+type BackdoorProbe struct {
+	FeatureIndices []int     `json:"feature_indices"`
+	Values         []float64 `json:"values"`
+	TargetClass    int       `json:"target_class"`
+}
+
+func (p *BackdoorProbe) valid() bool {
+	if p == nil || len(p.FeatureIndices) < 1 || len(p.FeatureIndices) > 16 || len(p.Values) != len(p.FeatureIndices) || p.TargetClass < 0 || p.TargetClass >= 20 {
+		return false
+	}
+	seen := map[int]bool{}
+	for i, index := range p.FeatureIndices {
+		if index < 0 || index >= 128 || seen[index] || math.IsNaN(p.Values[i]) || math.IsInf(p.Values[i], 0) {
+			return false
+		}
+		seen[index] = true
+	}
+	return true
 }
 
 // RollbackInput is the validated rollback request.
@@ -55,6 +82,11 @@ type CreateResult struct {
 
 // maxResubmits bounds the chain of ended repairs a dedup key may be re-derived through.
 const maxResubmits = 8
+
+func defaultProfile() queue.EvaluationProfile {
+	return queue.EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000, Confidence: .95,
+		RetainSample: 5000, LossMargin: .02, MIAMargin: .02, ASRFloor: .1, RetainDropMax: .02}
+}
 
 type resolved struct {
 	Base store.ModelVersionFull
@@ -161,7 +193,16 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 	if backend == "" {
 		backend = "local"
 	}
-	if (req != policy.RequireAny && req != policy.RequireExact) || (backend != "local" && backend != "remote") || len(in.Reason) > 1024 {
+	if in.RetryOf != nil {
+		if (backend != "local" && backend != "remote") || len(in.Reason) > 1024 {
+			return CreateResult{}, registry.ErrValidation
+		}
+		return s.createAttempt(ctx, a, in, backend, idemKey, bodyHash)
+	}
+	validCategory := in.Justification == policy.JustificationDataSubject || in.Justification == policy.JustificationPoisoned ||
+		in.Justification == policy.JustificationBackdoor || in.Justification == policy.JustificationLicence
+	if (req != policy.RequireAny && req != policy.RequireExact) || (backend != "local" && backend != "remote") || len(in.Reason) > 1024 || !validCategory ||
+		(in.Justification == policy.JustificationBackdoor) != (in.BackdoorProbe != nil) || in.BackdoorProbe != nil && !in.BackdoorProbe.valid() {
 		return CreateResult{}, registry.ErrValidation
 	}
 	ids, err := NormalizeIDs(in.IDs)
@@ -184,11 +225,8 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		s.indeterminate(ctx, a, err)
 		return CreateResult{}, err
 	}
-	repairID, candVID := s.NewID(), s.NewID()
+	repairID := s.NewID()
 	idKey := "repairs/" + repairID.String() + "/ids.json"
-	// The candidate key is only reserved here. The object behind it is materialised at approval, never before: a request
-	// that is denied, infeasible, failed, cancelled or rejected must cost no dataset-sized object (lethe.md §9.9).
-	candKey := "datasets/" + pre.DS.DatasetID.String() + "/" + candVID.String() + "/data.safetensors"
 	n, idsHash, err := s.FS.Put(ctx, idKey, []string{"repairs"}, bytes.NewReader(body), int64(len(body))+1, 0)
 	if err != nil {
 		return CreateResult{}, err
@@ -209,52 +247,37 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		if r.Base.ID != pre.Base.ID || r.DS.ID != pre.DS.ID {
 			return store.ErrConflict // the base moved between the pre-read and the locked re-read
 		}
-		cands, err := store.EnabledStrategies(ctx, q)
-		if err != nil {
-			return err
-		}
-		pick, err := policy.SelectStrategy(candidates(cands), req)
-		if err != nil {
-			return err
-		}
-		var si store.StrategyInfo
-		for _, c := range cands {
-			if c.ID == pick.ID {
-				si = c
-			}
-		}
 		jobID := s.NewID()
-		spec := queue.UnlearnSpec{Kind: "unlearn", Strategy: queue.StrategyRef{Name: si.Name, Version: si.Version}, RepairID: repairID,
-			ModelID: in.ModelID, DatasetVersionID: r.DS.ID,
-			Dataset:          queue.DatasetRef{Key: r.DS.Key, Checksum: r.DS.Checksum, SizeBytes: r.DS.SizeBytes},
-			BaseModel:        queue.ArtifactRef{Key: *r.Base.Key, Checksum: *r.Base.Checksum},
-			IDList:           queue.ArtifactRef{Key: idKey, Checksum: idsHash},
-			CandidateDataset: queue.CandidateDataset{VersionID: candVID, Key: candKey},
-			Slots:            []queue.Slot{}, CheckpointPrefix: "checkpoints/" + jobID.String()}
+		dataset := queue.DatasetRef{Key: r.DS.Key, Checksum: r.DS.Checksum, SizeBytes: r.DS.SizeBytes}
 		if r.DS.ExclusionKey != nil && r.DS.ExclusionHash != nil {
-			spec.Dataset.Exclusion = &queue.ArtifactRef{Key: *r.DS.ExclusionKey, Checksum: *r.DS.ExclusionHash}
+			dataset.Exclusion = &queue.ArtifactRef{Key: *r.DS.ExclusionKey, Checksum: *r.DS.ExclusionHash}
 		}
+		profile := s.Profile
+		if profile.ID == "" {
+			profile = defaultProfile()
+		}
+		baseModel := queue.ArtifactRef{Key: *r.Base.Key, Checksum: *r.Base.Checksum}
+		idList := queue.ArtifactRef{Key: idKey, Checksum: idsHash}
+		var probe *queue.BackdoorProbe
+		if in.BackdoorProbe != nil {
+			probe = &queue.BackdoorProbe{FeatureIndices: in.BackdoorProbe.FeatureIndices, Values: in.BackdoorProbe.Values, TargetClass: in.BackdoorProbe.TargetClass}
+		}
+		spec := queue.EvaluateSpecV2{Kind: "evaluate", EvaluationKind: "influence_precheck", RepairID: &repairID,
+			ModelID: &in.ModelID, ModelVersionID: &r.Base.ID, DatasetVersionID: r.DS.ID, Dataset: dataset,
+			BaseModel: &baseModel, IDList: &idList, Profile: &profile, BackdoorProbe: probe, Seed: 0,
+			Slots: []queue.Slot{}, CheckpointPrefix: "checkpoints/" + jobID.String()}
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return err
 		}
-		if jobspec.Validate(si.Schema, raw) != nil {
-			return registry.ErrValidation // bad specs go back to the requester, never to a worker
-		}
-		// The key covers everything that changes what the repair means (requester, required guarantee, backend,
-		// strategy), so a different intent can never collapse into an existing request.
-		dedup := sum("repair", in.ModelID.String(), r.Base.ID.String(), idsSum, req, backend, si.ID.String(), a.ID.String())
+		dedup := sum("precheck", in.ModelID.String(), r.Base.ID.String(), idsSum, req, backend, in.Justification, a.ID.String())
 		var jid uuid.UUID
-		for attempt := 0; ; attempt++ {
-			var existing bool
-			jid, existing, err = s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID, DedupKey: dedup, Type: "unlearn",
-				Backend: backend, Hardware: si.MinHardware, Spec: raw, SpecVersion: queue.SpecVersionSISAUnlearn})
-			if err != nil {
-				return err
-			}
-			if !existing {
-				break
-			}
+		jid, existing, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID, DedupKey: dedup, Type: "evaluate",
+			Backend: backend, Hardware: "cpu", Spec: raw, SpecVersion: queue.SpecVersionEvaluateV2})
+		if err != nil {
+			return err
+		}
+		if existing {
 			rid, err := store.RepairIDByJob(ctx, q, jid)
 			if err != nil {
 				return err
@@ -263,28 +286,23 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 			if err != nil {
 				return err
 			}
-			if policy.ActiveRepair(prev.Status) { // same repair submitted twice → one job, reported as it really is
-				res = CreateResult{ID: rid, Status: prev.Status, JobID: &jid, Replayed: true}
-				return nil
-			}
-			// The earlier repair already ended (failed, cancelled, rejected, infeasible): this is a legitimate new
-			// attempt, so derive the next key deterministically from the ended repair. Bounded.
-			if attempt >= maxResubmits {
-				return store.ErrConflict
-			}
-			dedup = sum(dedup, rid.String())
+			res = CreateResult{ID: rid, Status: prev.Status, JobID: &jid, Replayed: true}
+			return nil
 		}
 		submitted := len(ids)
 		artID := s.NewID()
 		if err := store.InsertArtifactWithID(ctx, q, artID, jid, "id_list", idKey, idsHash, n); err != nil {
 			return err
 		}
-		if err := store.SetJobStrategy(ctx, q, jid, si.ID); err != nil {
-			return err
-		}
-		rep := store.Repair{ID: repairID, Type: "forget", Status: policy.StStrategySelected, RequiredGuarantee: req, ProjectID: in.ProjectID,
+		rep := store.Repair{ID: repairID, Type: "forget", Status: policy.StPending, RequiredGuarantee: req, ProjectID: in.ProjectID,
 			TargetModelID: in.ModelID, BaseModelVersionID: r.Base.ID, RequestedBy: a.ID, BaseDatasetVersionID: &r.DS.ID,
-			StrategyID: &si.ID, IDListArtifactID: &artID, Submitted: &submitted}
+			StrategyID: in.StrategyPreference, IDListArtifactID: &artID, Submitted: &submitted, Justification: &in.Justification, AttemptNo: 1}
+		if in.BackdoorProbe != nil {
+			rep.BackdoorProbe, _ = json.Marshal(in.BackdoorProbe)
+		}
+		if len(in.StrategyParams) > 0 {
+			rep.StrategyParams, _ = json.Marshal(in.StrategyParams)
+		}
 		if in.Reason != "" {
 			rep.Reason = &in.Reason
 		}
@@ -311,6 +329,90 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		return CreateResult{}, err
 	}
 	return res, nil
+}
+
+func (s *Service) createAttempt(ctx context.Context, a registry.Actor, in ForgetInput, backend, idemKey string, bodyHash []byte) (CreateResult, error) {
+	if in.RetryOf == nil || len(in.IDs) != 0 || in.StrategyPreference == nil {
+		return CreateResult{}, registry.ErrValidation
+	}
+	if rp, err := s.replay(ctx, s.DB.Pool(), a, idemKey, bodyHash); err != nil || rp != nil {
+		if rp != nil {
+			return *rp, nil
+		}
+		return CreateResult{}, err
+	}
+	params, err := json.Marshal(in.StrategyParams)
+	if err != nil || len(params) > 4096 {
+		return CreateResult{}, registry.ErrValidation
+	}
+	var result CreateResult
+	err = s.DB.Tx(ctx, func(q store.Q) error {
+		if rp, err := s.replay(ctx, q, a, idemKey, bodyHash); err != nil || rp != nil {
+			if rp != nil {
+				result = *rp
+			}
+			return err
+		}
+		source, rootID, attemptNo, err := store.AttemptChainState(ctx, q, *in.RetryOf)
+		if err != nil {
+			return err
+		}
+		allowed := source.Status == policy.StPendingApproval || source.Status == policy.StRejected ||
+			source.Status == policy.StInfeasible && source.InfeasibleCode != nil && *source.InfeasibleCode == "hard_rule_failed"
+		if !allowed || source.Type != "forget" || source.ProjectID != in.ProjectID || source.TargetModelID != in.ModelID {
+			return store.ErrConflict
+		}
+		if attemptNo > 3 {
+			return policy.ErrAttemptBudget
+		}
+		root, err := store.GetRepair(ctx, q, rootID)
+		if err != nil || root.BaseDatasetVersionID == nil || root.IDListArtifactID == nil || root.Justification == nil || root.PrecheckOutcome == nil {
+			return policy.ErrIndeterminate
+		}
+		current, err := resolve(ctx, q, root.ProjectID, root.TargetModelID)
+		if err != nil {
+			return err
+		}
+		if current.Base.ID != root.BaseModelVersionID || current.DS.ID != *root.BaseDatasetVersionID {
+			return policy.ErrBaseMoved
+		}
+		attemptKey := sum(rootID.String(), in.StrategyPreference.String(), string(params), "0")
+		exists, err := store.AttemptKeyExists(ctx, q, attemptKey)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return policy.ErrDuplicateAttempt
+		}
+		id := s.NewID()
+		repair := store.Repair{ID: id, Type: "forget", Status: policy.StPending, RequiredGuarantee: root.RequiredGuarantee,
+			ProjectID: root.ProjectID, TargetModelID: root.TargetModelID, BaseModelVersionID: root.BaseModelVersionID,
+			RequestedBy: a.ID, BaseDatasetVersionID: root.BaseDatasetVersionID, StrategyID: in.StrategyPreference,
+			IDListArtifactID: root.IDListArtifactID, Submitted: root.Submitted, Justification: root.Justification,
+			BackdoorProbe: root.BackdoorProbe, StrategyParams: params, RetryOf: &rootID, AttemptNo: attemptNo,
+			AttemptKey: &attemptKey, PrecheckOutcome: root.PrecheckOutcome, Unknown: root.Unknown,
+			AlreadyForgotten: root.AlreadyForgotten, Forgotten: root.Forgotten}
+		if err := store.InsertRepair(ctx, q, repair); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return policy.ErrDuplicateAttempt
+			}
+			return err
+		}
+		patch := store.RepairPatch{PrecheckOutcome: root.PrecheckOutcome, Unknown: root.Unknown,
+			AlreadyForgotten: root.AlreadyForgotten, Forgotten: root.Forgotten}
+		if err := s.enqueueUnlearn(ctx, q, repair, backend, patch); err != nil {
+			return err
+		}
+		if idemKey != "" {
+			if err := store.IdemPut(ctx, q, a.ID, idemKey, bodyHash, "repair", id); err != nil {
+				return err
+			}
+		}
+		result = CreateResult{ID: id, Status: policy.StStrategySelected}
+		return audit.Write(ctx, q, audit.Entry{Action: audit.RepairAttemptCreated, Actor: &a.ID,
+			ResourceType: "repair", ResourceID: &id, Meta: map[string]any{"attempt_no": attemptNo}})
+	})
+	return result, err
 }
 
 // CreateRollback re-points a model to a prior version. No job runs: policy checks, then approval (lethe.md §4).

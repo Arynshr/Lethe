@@ -18,6 +18,7 @@ import (
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/config"
 	"lethe/control-plane/internal/policy"
+	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/registry"
 	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/scheduler"
@@ -166,7 +167,11 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	}
 	sched := &scheduler.Pull{Limit: cfg.AdmissionLimit, MaxRuntime: cfg.MaxRuntimeMs, SeenWithin: 5 * time.Minute}
 	agg := audit.NewAggregator(time.Minute, time.Now)
-	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New,
+	profile := queue.EvaluationProfile{ID: cfg.Evaluation.ID, Version: cfg.Evaluation.Version, MinForgetN: cfg.Evaluation.MinForgetN,
+		BootstrapB: cfg.Evaluation.BootstrapB, Confidence: cfg.Evaluation.Confidence, RetainSample: cfg.Evaluation.RetainSample,
+		LossMargin: cfg.Evaluation.LossMargin, MIAMargin: cfg.Evaluation.MIAMargin, ASRFloor: cfg.Evaluation.ASRFloor,
+		RetainDropMax: cfg.Evaluation.RetainDropMax}
+	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New, Profile: profile,
 		MaxDriftBytes: cfg.MaxUploadBytes, MinUpRate: 1024}
 	ui, err := frontend.FS()
 	if err != nil {
@@ -178,7 +183,7 @@ func serve(log *slog.Logger, cfg config.Config) int {
 		Reg:    &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1024, JobEnded: rs.OnJobEnded},
 		Repair: rs,
 		Worker: &workerapi.Service{DB: db, Sched: sched, Agg: agg, Log: log, Poll: 500 * time.Millisecond, MaxWait: 30 * time.Second,
-			Sleep: sleepCtx, NewID: uuid.New, Repairs: rs, Drift: rs}}
+			Sleep: sleepCtx, NewID: uuid.New, Repairs: rs, Drift: rs, Profile: profile}}
 	app, routes, err := api.New(deps)
 	if err == nil {
 		err = api.Verify(app, routes)

@@ -11,13 +11,16 @@ import (
 
 // Sentinel errors, mapped centrally by the API.
 var (
-	ErrIndeterminate = errors.New("policy indeterminate")                 // → policy_indeterminate
-	ErrDenied        = errors.New("policy denied")                        // → policy_denied
-	ErrBaseMoved     = errors.New("base moved")                           // → base_moved
-	ErrSelfApproval  = errors.New("self approval")                        // → forbidden (SEC-AUTHZ-04)
-	ErrNotPending    = errors.New("not pending approval")                 // → conflict
-	ErrNoStrategy    = errors.New("no eligible strategy")                 // → no_eligible_strategy
-	ErrCountMismatch = errors.New("plan counts do not match the request") // → plan denied (count_mismatch)
+	ErrIndeterminate      = errors.New("policy indeterminate")                 // → policy_indeterminate
+	ErrDenied             = errors.New("policy denied")                        // → policy_denied
+	ErrBaseMoved          = errors.New("base moved")                           // → base_moved
+	ErrSelfApproval       = errors.New("self approval")                        // → forbidden (SEC-AUTHZ-04)
+	ErrNotPending         = errors.New("not pending approval")                 // → conflict
+	ErrNoStrategy         = errors.New("no eligible strategy")                 // → no_eligible_strategy
+	ErrCountMismatch      = errors.New("plan counts do not match the request") // → plan denied (count_mismatch)
+	ErrDuplicateAttempt   = errors.New("duplicate repair attempt")
+	ErrAttemptBudget      = errors.New("repair attempt budget exhausted")
+	ErrStrategyIneligible = errors.New("strategy ineligible")
 )
 
 // Guarantee mirrors contracts/enums.json.
@@ -45,7 +48,9 @@ type unlearnSpec struct {
 }
 
 var unlearnStrategies = map[string]unlearnSpec{
-	"sisa": {paths: map[string]Guarantee{"sisa_unlearn": Exact}, minVer: [3]int{1, 1, 0}},
+	"sisa":              {paths: map[string]Guarantee{"sisa_unlearn": Exact}, minVer: [3]int{1, 1, 0}},
+	"gradient_reversal": {paths: map[string]Guarantee{"gradient_reversal": Approximate}, minVer: [3]int{1, 0, 0}},
+	"fisher_diag":       {paths: map[string]Guarantee{"fisher_diag": Approximate}, minVer: [3]int{1, 0, 0}},
 }
 
 // ParseVersion parses MAJOR.MINOR.PATCH (each ≤ 4 digits).
@@ -277,7 +282,7 @@ var repairAllowed = map[string][]string{
 	StPending:          {StStrategySelected, StInfeasible, StFailed, StCancelled},
 	StStrategySelected: {StRunning, StInfeasible, StFailed, StCancelled},
 	StRunning:          {StEvaluating, StInfeasible, StFailed, StCancelled},
-	StEvaluating:       {StPendingApproval, StFailed, StCancelled},
+	StEvaluating:       {StPendingApproval, StInfeasible, StFailed, StCancelled},
 	StPendingApproval:  {StCompleted, StRejected, StCancelled},
 }
 

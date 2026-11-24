@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/google/uuid"
 )
@@ -33,23 +34,31 @@ func JobHasCheckpoint(ctx context.Context, q Q, id uuid.UUID) (bool, error) {
 
 // StrategyInfo is what job creation needs from a registered strategy.
 type StrategyInfo struct {
-	ID             uuid.UUID
-	Name, Version  string
-	MinHardware    string
-	Enabled, Exact bool
-	Schema         []byte // job_spec_schema from the immutable manifest
+	ID               uuid.UUID
+	Name, Version    string
+	MinHardware      string
+	Enabled, Exact   bool
+	Schema           []byte // job_spec_schema from the immutable manifest
+	Templates, Modes []string
+	MaxParameters    int
 }
 
 // GetStrategy loads a strategy by id.
 func GetStrategy(ctx context.Context, q Q, id uuid.UUID) (StrategyInfo, error) {
 	var s StrategyInfo
-	var schema string
+	var schema, templates, modes string
 	err := q.QueryRow(ctx, `SELECT id, name, version, enabled, manifest->>'min_hardware', (manifest->'job_spec_schema')::text,
-		COALESCE((manifest->>'exact_unlearning')::boolean,false) FROM unlearning_strategies WHERE id=$1`, id).Scan(&s.ID, &s.Name, &s.Version, &s.Enabled, &s.MinHardware, &schema, &s.Exact)
+		COALESCE((manifest->>'exact_unlearning')::boolean,false), COALESCE(manifest->'compatible_templates','[]'::jsonb)::text,
+		COALESCE(manifest->'compatible_training_modes','[]'::jsonb)::text, COALESCE((manifest->>'max_parameter_count')::int,0)
+		FROM unlearning_strategies WHERE id=$1`, id).Scan(&s.ID, &s.Name, &s.Version, &s.Enabled, &s.MinHardware, &schema, &s.Exact,
+		&templates, &modes, &s.MaxParameters)
 	if err != nil {
 		return StrategyInfo{}, mapNoRows(err)
 	}
 	s.Schema = []byte(schema)
+	if json.Unmarshal([]byte(templates), &s.Templates) != nil || json.Unmarshal([]byte(modes), &s.Modes) != nil {
+		return StrategyInfo{}, ErrConflict
+	}
 	return s, nil
 }
 

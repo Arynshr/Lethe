@@ -47,6 +47,15 @@ type Config struct {
 	MetricsAddr    string        // optional loopback-only metrics listener; empty = disabled (SEC-FS-03)
 	StaleAfter     time.Duration // no receipt for this long ⇒ stale (90 s, lethe.md §9.8)
 	SweepInterval  time.Duration // scheduler tick (15 s)
+	Evaluation     EvaluationProfile
+}
+
+// EvaluationProfile is non-secret, frozen into each evaluation job at creation (R-STAT).
+type EvaluationProfile struct {
+	ID, Version                          string
+	MinForgetN, BootstrapB, RetainSample int
+	Confidence, LossMargin, MIAMargin    float64
+	ASRFloor, RetainDropMax              float64
 }
 
 // Env reads one variable; entry points pass it to loaders so os.Getenv stays inside config.
@@ -70,6 +79,8 @@ func Load(getenv func(string) string) (Config, error) {
 		StaleAfter:     90 * time.Second,
 		SweepInterval:  15 * time.Second,
 		MaxRuntimeMs:   map[string]int{"train": 600000, "unlearn": 3600000, "evaluate": 600000, "drift_check": 600000},
+		Evaluation: EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000,
+			RetainSample: 5000, Confidence: .95, LossMargin: .02, MIAMargin: .02, ASRFloor: .10, RetainDropMax: .02},
 	}
 	if v := getenv("TRUSTED_PROXIES"); v != "" {
 		for _, p := range strings.Split(v, ",") {

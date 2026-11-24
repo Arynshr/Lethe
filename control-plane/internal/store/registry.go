@@ -20,19 +20,22 @@ type (
 		HeadVersionID *uuid.UUID
 	}
 	DatasetVersion struct {
-		ID, DatasetID uuid.UUID
-		VersionNo     int
-		Parent        *uuid.UUID
-		Status        string
-		Checksum      string
-		SizeBytes     int64
-		ForgetSeq     int
-		CreatedAt     time.Time
+		ID, DatasetID     uuid.UUID
+		VersionNo         int
+		Parent            *uuid.UUID
+		Status            string
+		Checksum          string
+		SizeBytes         int64
+		ForgetSeq         int
+		CreatedAt         time.Time
+		ValidationStatus  string
+		ValidationSummary []byte
 	}
 	Model struct {
-		ID, ProjectID uuid.UUID
-		Name          string
-		CurrentID     *uuid.UUID
+		ID, ProjectID                               uuid.UUID
+		Name                                        string
+		CurrentID                                   *uuid.UUID
+		TemplateName, TemplateVersion, TrainingMode *string
 	}
 	ModelVersion struct {
 		ID, ModelID uuid.UUID
@@ -45,11 +48,12 @@ type (
 	}
 	// DatasetInput is what the job-spec builder needs; the key never leaves the control plane.
 	DatasetInput struct {
-		VersionID uuid.UUID
-		Key       string
-		Checksum  string
-		SizeBytes int64
-		Status    string
+		VersionID        uuid.UUID
+		Key              string
+		Checksum         string
+		SizeBytes        int64
+		Status           string
+		ValidationStatus string
 	}
 )
 
@@ -126,9 +130,9 @@ func AppendDatasetVersion(ctx context.Context, q Q, datasetID, versionID uuid.UU
 			return DatasetVersion{}, ErrTombstones
 		}
 	}
-	dv := DatasetVersion{ID: versionID, DatasetID: datasetID, VersionNo: no, Parent: head, Status: "head", Checksum: checksum, SizeBytes: size, ForgetSeq: seq}
+	dv := DatasetVersion{ID: versionID, DatasetID: datasetID, VersionNo: no, Parent: head, Status: "candidate", Checksum: checksum, SizeBytes: size, ForgetSeq: seq, ValidationStatus: "pending"}
 	err := q.QueryRow(ctx, `INSERT INTO dataset_versions (id, dataset_id, version_no, parent_version_id, status, uri, checksum, size_bytes, forget_seq)
-		VALUES ($1,$2,$3,$4,'head',$5,$6,$7,$8) RETURNING created_at`,
+		VALUES ($1,$2,$3,$4,'candidate',$5,$6,$7,$8) RETURNING created_at`,
 		versionID, datasetID, no, head, key, checksum, size, seq).Scan(&dv.CreatedAt)
 	if err != nil {
 		if IsUnique(err) {
@@ -136,37 +140,82 @@ func AppendDatasetVersion(ctx context.Context, q Q, datasetID, versionID uuid.UU
 		}
 		return DatasetVersion{}, err
 	}
-	if head != nil {
-		if _, err := q.Exec(ctx, `UPDATE dataset_versions SET status='superseded' WHERE id=$1 AND status='head'`, *head); err != nil {
-			return DatasetVersion{}, err
-		}
-	}
-	_, err = q.Exec(ctx, `UPDATE datasets SET head_version_id=$2 WHERE id=$1`, datasetID, versionID)
-	return dv, err
+	return dv, nil
 }
 
 // GetDatasetVersion returns metadata only (no uri).
 func GetDatasetVersion(ctx context.Context, q Q, id uuid.UUID) (DatasetVersion, error) {
 	var v DatasetVersion
-	err := q.QueryRow(ctx, `SELECT id, dataset_id, version_no, parent_version_id, status, checksum, size_bytes, forget_seq, created_at
+	err := q.QueryRow(ctx, `SELECT id, dataset_id, version_no, parent_version_id, status, checksum, size_bytes, forget_seq, created_at,
+		validation_status, COALESCE(validation_summary, 'null'::jsonb)
 		FROM dataset_versions WHERE id=$1`, id).
-		Scan(&v.ID, &v.DatasetID, &v.VersionNo, &v.Parent, &v.Status, &v.Checksum, &v.SizeBytes, &v.ForgetSeq, &v.CreatedAt)
+		Scan(&v.ID, &v.DatasetID, &v.VersionNo, &v.Parent, &v.Status, &v.Checksum, &v.SizeBytes, &v.ForgetSeq, &v.CreatedAt,
+			&v.ValidationStatus, &v.ValidationSummary)
 	return v, mapNoRows(err)
+}
+
+// CompleteDatasetValidation stores aggregate-only validation evidence and promotes a valid candidate when its
+// expected parent is still the dataset head. A moved head leaves it as a valid candidate for explicit review.
+func CompleteDatasetValidation(ctx context.Context, q Q, id uuid.UUID, valid bool, summary []byte) error {
+	var dataset uuid.UUID
+	var parent *uuid.UUID
+	var status string
+	if err := mapNoRows(q.QueryRow(ctx, `SELECT dataset_id, parent_version_id, status FROM dataset_versions WHERE id=$1 FOR UPDATE`, id).
+		Scan(&dataset, &parent, &status)); err != nil {
+		return err
+	}
+	if status != "candidate" {
+		return ErrConflict
+	}
+	validation := "invalid"
+	if valid {
+		validation = "valid"
+	}
+	if _, err := q.Exec(ctx, `UPDATE dataset_versions SET validation_status=$2, validation_summary=$3::jsonb WHERE id=$1`, id, validation, string(summary)); err != nil {
+		return err
+	}
+	if !valid {
+		return nil
+	}
+	var head *uuid.UUID
+	if err := q.QueryRow(ctx, `SELECT head_version_id FROM datasets WHERE id=$1 FOR UPDATE`, dataset).Scan(&head); err != nil {
+		return err
+	}
+	if (head == nil) != (parent == nil) || head != nil && *head != *parent {
+		return nil
+	}
+	if head != nil {
+		if _, err := q.Exec(ctx, `UPDATE dataset_versions SET status='superseded' WHERE id=$1 AND status='head'`, *head); err != nil {
+			return err
+		}
+	}
+	if _, err := q.Exec(ctx, `UPDATE dataset_versions SET status='head' WHERE id=$1 AND status='candidate'`, id); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `UPDATE datasets SET head_version_id=$2 WHERE id=$1`, dataset, id)
+	return err
 }
 
 // DatasetInputScoped resolves a dataset version for job-spec building, scoped to the project in SQL
 // (SEC-AUTHZ-05/06).
 func DatasetInputScoped(ctx context.Context, q Q, versionID, project uuid.UUID) (DatasetInput, error) {
 	var d DatasetInput
-	err := q.QueryRow(ctx, `SELECT v.id, v.uri, v.checksum, v.size_bytes, v.status FROM dataset_versions v
+	err := q.QueryRow(ctx, `SELECT v.id, v.uri, v.checksum, v.size_bytes, v.status, v.validation_status FROM dataset_versions v
 		JOIN datasets d ON d.id=v.dataset_id WHERE v.id=$1 AND d.project_id=$2`, versionID, project).
-		Scan(&d.VersionID, &d.Key, &d.Checksum, &d.SizeBytes, &d.Status)
+		Scan(&d.VersionID, &d.Key, &d.Checksum, &d.SizeBytes, &d.Status, &d.ValidationStatus)
 	return d, mapNoRows(err)
 }
 
 // InsertModel creates a model under a project.
 func InsertModel(ctx context.Context, q Q, id, project uuid.UUID, name string) error {
-	_, err := q.Exec(ctx, `INSERT INTO models (id, project_id, name) VALUES ($1,$2,$3)`, id, project, name)
+	return InsertTemplatedModel(ctx, q, id, project, name, nil, nil, nil)
+
+}
+
+// InsertTemplatedModel fixes the installed template and training mode for the model's entire lineage.
+func InsertTemplatedModel(ctx context.Context, q Q, id, project uuid.UUID, name string, template, version, mode *string) error {
+	_, err := q.Exec(ctx, `INSERT INTO models (id, project_id, name, template_name, template_version, training_mode)
+		VALUES ($1,$2,$3,$4,$5,$6)`, id, project, name, template, version, mode)
 	if IsCheck(err) {
 		return ErrNotFound
 	}
@@ -176,8 +225,8 @@ func InsertModel(ctx context.Context, q Q, id, project uuid.UUID, name string) e
 // GetModel loads a model.
 func GetModel(ctx context.Context, q Q, id uuid.UUID) (Model, error) {
 	var m Model
-	err := q.QueryRow(ctx, `SELECT id, project_id, name, current_version_id FROM models WHERE id=$1`, id).
-		Scan(&m.ID, &m.ProjectID, &m.Name, &m.CurrentID)
+	err := q.QueryRow(ctx, `SELECT id, project_id, name, current_version_id, template_name, template_version, training_mode FROM models WHERE id=$1`, id).
+		Scan(&m.ID, &m.ProjectID, &m.Name, &m.CurrentID, &m.TemplateName, &m.TemplateVersion, &m.TrainingMode)
 	return m, mapNoRows(err)
 }
 
@@ -185,6 +234,13 @@ func GetModel(ctx context.Context, q Q, id uuid.UUID) (Model, error) {
 func ModelInProject(ctx context.Context, q Q, id, project uuid.UUID) error {
 	var x int
 	return mapNoRows(q.QueryRow(ctx, `SELECT 1 FROM models WHERE id=$1 AND project_id=$2`, id, project).Scan(&x))
+}
+
+// ModelHasTemplate distinguishes pre-upgrade lineages from evidence-first lineages during rolling upgrades.
+func ModelHasTemplate(ctx context.Context, q Q, id uuid.UUID) (bool, error) {
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT template_name IS NOT NULL FROM models WHERE id=$1`, id).Scan(&ok)
+	return ok, mapNoRows(err)
 }
 
 // GetModelVersion returns metadata only (no uri, SEC-API-06).

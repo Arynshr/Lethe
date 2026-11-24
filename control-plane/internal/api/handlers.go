@@ -13,6 +13,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 
+	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/registry"
@@ -50,6 +51,7 @@ func (a *app) routeTable() []Route {
 		u("POST", "/v1/workers/:id/revoke", "admin", capSmall, a.revokeWorker),
 		u("POST", "/v1/workers/:id/rotate", "admin", capSmall, a.rotateWorker),
 		u("GET", "/v1/strategies", "viewer", 0, a.listStrategies),
+		u("GET", "/v1/model-templates", "viewer", 0, a.listModelTemplates),
 		u("POST", "/v1/strategies/:id/enable", "admin", capSmall, a.setStrategy(true)),
 		u("POST", "/v1/strategies/:id/disable", "admin", capSmall, a.setStrategy(false)),
 		u("POST", "/v1/projects", "operator", capSmall, a.createProject),
@@ -63,10 +65,13 @@ func (a *app) routeTable() []Route {
 		u("GET", "/v1/models/:id", "viewer", 0, a.getModel),
 		u("GET", "/v1/models/:id/versions", "viewer", 0, a.listModelVersions),
 		u("GET", "/v1/model-versions/:id", "viewer", 0, a.getModelVersion),
+		u("GET", "/v1/model-versions/:id/evaluations", "viewer", 0, a.modelVersionEvaluations),
+		u("GET", "/v1/model-versions/:id/eligible-strategies", "operator", 0, a.eligibleStrategies),
 		u("POST", "/v1/experiments", "operator", capJSON, a.createExperiment),
 		{Method: "POST", Path: "/v1/repair-requests", Chain: ChainUser, Role: "operator", BodyCap: repair.BodyCap, Limit: rc, Handler: a.createRepair},
 		u("GET", "/v1/repair-requests", "viewer", 0, a.listRepairs),
 		u("GET", "/v1/repair-requests/:id", "viewer", 0, a.getRepair),
+		u("GET", "/v1/repair-requests/:id/evidence", "operator", 0, a.getRepairEvidence),
 		u("POST", "/v1/repair-requests/:id/approve", "admin", capSmall, a.approveRepair),
 		u("POST", "/v1/repair-requests/:id/reject", "admin", capSmall, a.rejectRepair),
 		u("POST", "/v1/repair-requests/:id/cancel", "operator", capSmall, a.cancelRepair),
@@ -247,7 +252,8 @@ func (a *app) getDataset(c *fiber.Ctx) error {
 
 func dvDTO(v store.DatasetVersion) fiber.Map {
 	return fiber.Map{"id": v.ID, "dataset_id": v.DatasetID, "version_no": v.VersionNo, "parent_version_id": v.Parent, "status": v.Status,
-		"checksum": v.Checksum, "size_bytes": v.SizeBytes, "forget_seq": v.ForgetSeq, "created_at": ts(v.CreatedAt)}
+		"checksum": v.Checksum, "size_bytes": v.SizeBytes, "forget_seq": v.ForgetSeq, "created_at": ts(v.CreatedAt),
+		"validation_status": v.ValidationStatus, "validation_summary": json.RawMessage(v.ValidationSummary)}
 }
 
 // uploadVersion streams the raw body (application/octet-stream) into the artifact store.
@@ -299,15 +305,24 @@ func (a *app) getDatasetVersion(c *fiber.Ctx) error {
 
 func (a *app) createModel(c *fiber.Ctx) error {
 	var in struct {
-		ProjectID uuid.UUID `json:"project_id"`
-		Name      string    `json:"name"`
+		ProjectID       uuid.UUID `json:"project_id"`
+		Name            string    `json:"name"`
+		TemplateName    string    `json:"template_name"`
+		TemplateVersion string    `json:"template_version"`
+		TrainingMode    string    `json:"training_mode"`
 	}
 	if _, err := decodeStrict(c, capSmall, &in); err != nil {
 		return err
 	}
 	ctx, cancel := rctx(c, 15*time.Second)
 	defer cancel()
-	id, err := a.Reg.CreateModel(ctx, actor(c), in.ProjectID, in.Name)
+	var id uuid.UUID
+	var err error
+	if in.TemplateName == "" && in.TemplateVersion == "" && in.TrainingMode == "" {
+		id, err = a.Reg.CreateModel(ctx, actor(c), in.ProjectID, in.Name)
+	} else {
+		id, err = a.Reg.CreateTemplatedModel(ctx, actor(c), in.ProjectID, in.Name, in.TemplateName, in.TemplateVersion, in.TrainingMode)
+	}
 	if err != nil {
 		return err
 	}
@@ -325,7 +340,16 @@ func (a *app) getModel(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(fiber.Map{"id": m.ID, "project_id": m.ProjectID, "name": m.Name, "current_version_id": m.CurrentID})
+	return c.JSON(fiber.Map{"id": m.ID, "project_id": m.ProjectID, "name": m.Name, "current_version_id": m.CurrentID,
+		"template_name": m.TemplateName, "template_version": m.TemplateVersion, "training_mode": m.TrainingMode})
+}
+
+func (a *app) listModelTemplates(c *fiber.Ctx) error {
+	cat, err := contracts.Templates()
+	if err != nil {
+		return err
+	}
+	return c.JSON(cat)
 }
 
 func mvDTO(v store.ModelVersion) fiber.Map {
@@ -372,11 +396,19 @@ func (a *app) createExperiment(c *fiber.Ctx) error {
 		DatasetVersionID uuid.UUID  `json:"dataset_version_id"`
 		BackendType      string     `json:"backend_type"`
 		StrategyID       *uuid.UUID `json:"strategy_id"`
+		TemplateName     string     `json:"template_name"`
+		TemplateVersion  string     `json:"template_version"`
+		TrainingMode     string     `json:"training_mode"`
 		Params           *struct {
-			Seed         int `json:"seed"`
-			MaxIter      int `json:"max_iter"`
-			Shards       int `json:"shards"`
-			ShardDelayMs int `json:"shard_delay_ms"`
+			Seed         int     `json:"seed"`
+			MaxIter      int     `json:"max_iter"`
+			Shards       int     `json:"shards"`
+			ShardDelayMs int     `json:"shard_delay_ms"`
+			Epochs       int     `json:"epochs"`
+			BatchSize    int     `json:"batch_size"`
+			HiddenUnits  int     `json:"hidden_units"`
+			LearningRate float64 `json:"learning_rate"`
+			L2           float64 `json:"l2"`
 		} `json:"params"`
 	}
 	raw, err := decodeStrict(c, capJSON, &in)
@@ -388,13 +420,15 @@ func (a *app) createExperiment(c *fiber.Ctx) error {
 		return errBadRequest
 	}
 	ei := registry.ExperimentInput{ProjectID: in.ProjectID, ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID,
-		Backend: in.BackendType, MaxIter: 100}
+		Backend: in.BackendType, MaxIter: 100, TemplateName: in.TemplateName, TemplateVersion: in.TemplateVersion, TrainingMode: in.TrainingMode}
 	if ei.Backend == "" {
 		ei.Backend = "local"
 	}
 	if in.Params != nil {
 		ei.Seed, ei.MaxIter = in.Params.Seed, in.Params.MaxIter
 		ei.Shards, ei.ShardDelayMs = in.Params.Shards, in.Params.ShardDelayMs
+		ei.Epochs, ei.BatchSize, ei.HiddenUnits = in.Params.Epochs, in.Params.BatchSize, in.Params.HiddenUnits
+		ei.LearningRate, ei.L2 = in.Params.LearningRate, in.Params.L2
 	}
 	ei.StrategyID = in.StrategyID
 	h := sha256.Sum256(raw)
@@ -663,6 +697,49 @@ func (a *app) listStrategies(c *fiber.Ctx) error {
 			"enabled": r.Enabled, "exact_unlearning": r.Exact, "min_hardware": r.MinHardware, "created_at": r.CreatedAt})
 	}
 	return c.JSON(fiber.Map{"items": out})
+}
+
+func (a *app) eligibleStrategies(c *fiber.Ctx) error {
+	id, err := pathID(c, "id")
+	if err != nil {
+		return err
+	}
+	required := c.Query("required_guarantee", "any")
+	if required != "any" && required != "exact" {
+		return errBadRequest
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	rows, err := a.Reg.EligibleStrategies(ctx, id, required)
+	if err != nil {
+		return err
+	}
+	items := make([]fiber.Map, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, fiber.Map{"id": row.Strategy.ID, "name": row.Strategy.Name, "version": row.Strategy.Version,
+			"eligible": row.Eligible, "reason": row.Reason, "stored_guarantee": map[bool]string{true: "exact", false: "approximate"}[row.Strategy.Exact],
+			"min_hardware": row.Strategy.MinHardware, "parameter_schema": json.RawMessage(row.ParameterSchema)})
+	}
+	return c.JSON(fiber.Map{"items": items})
+}
+
+func (a *app) modelVersionEvaluations(c *fiber.Ctx) error {
+	id, err := pathID(c, "id")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	rows, err := a.Reg.ModelVersionEvaluations(ctx, id)
+	if err != nil {
+		return err
+	}
+	items := make([]fiber.Map, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, fiber.Map{"job_id": row.JobID, "evaluation_kind": row.Kind, "status": row.Status,
+			"metrics": row.Metrics, "created_at": ts(row.CreatedAt)})
+	}
+	return c.JSON(fiber.Map{"items": items})
 }
 
 func (a *app) setStrategy(enable bool) fiber.Handler {
