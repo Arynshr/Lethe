@@ -26,6 +26,8 @@ export function ModelPage({ id, session }: { id: string; session: Session }) {
   const m = useQuery(() => api.model(id), [id]);
   const v = useQuery(() => api.modelVersions(id), [id], 6000);
   const [error, setError] = useState<ApiError | null>(null);
+  const [evidenceVersion, setEvidenceVersion] = useState("");
+  const evaluations = useQuery(() => evidenceVersion ? api.evaluations(evidenceVersion) : Promise.resolve({ items: [] }), [evidenceVersion]);
   const promote = async (vid: string) => {
     setError(null);
     try { await api.promote(vid); m.reload(); v.reload(); } catch (e) { setError(e instanceof ApiError ? e : new ApiError("error", "Promote failed")); }
@@ -42,11 +44,16 @@ export function ModelPage({ id, session }: { id: string; session: Session }) {
             <tr key={x.id}>
               <td className="mono">v{x.version_no}</td><td><Status value={x.status} /></td><td><Guarantee value={x.guarantee} /></td>
               <td className="mono muted">{x.path_taken ?? "—"}</td><td className="mono muted">{short(x.checksum)}</td><td className="muted">{when(x.created_at)}</td>
-              <td>{x.status === "ready" && can(session, "admin") && <Confirm onConfirm={() => void promote(x.id)}>Promote</Confirm>}</td>
+              <td><div className="row"><Btn kind="ghost" onClick={() => setEvidenceVersion(x.id)}>Baseline</Btn>{x.status === "ready" && can(session, "admin") && <Confirm onConfirm={() => void promote(x.id)}>Promote</Confirm>}</div></td>
             </tr>
           ))}
         </Table>
       )}
+      {evidenceVersion && <div className="card"><h2>Frozen evaluation history</h2>
+        {(evaluations.data?.items ?? []).map((evaluation) => <div className="stat" key={evaluation.job_id}><div className="row"><Status value={evaluation.status} /><b>{evaluation.evaluation_kind}</b></div>
+          <dl className="kv">{Object.entries(evaluation.metrics).map(([name, value]) => <><dt key={`${name}-k`}>{name}</dt><dd key={name} className="mono">{value.toFixed(4)}</dd></>)}</dl></div>)}
+        {!evaluations.loading && !evaluations.data?.items.length && <div className="empty">No evaluation evidence yet.</div>}
+      </div>}
     </>
   );
 }

@@ -29,6 +29,10 @@ export function NewRepair() {
   const [guarantee, setGuarantee] = useState<"any" | "exact">("any");
   const [backend, setBackend] = useState<"local" | "remote">("local");
   const [reason, setReason] = useState("");
+  const [justification, setJustification] = useState<"data_subject_request" | "poisoned_data" | "backdoor" | "licence_revoked">("data_subject_request");
+  const [probeFeatures, setProbeFeatures] = useState("0");
+  const [probeValues, setProbeValues] = useState("1");
+  const [probeTarget, setProbeTarget] = useState("1");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
 
@@ -41,7 +45,13 @@ export function NewRepair() {
   const submit = async () => {
     setBusy(true); setError(null);
     const body: NewRepairInput = { type, project_id: projectId, model_id: modelId, required_guarantee: guarantee, backend_type: backend, ...(reason ? { reason } : {}) };
-    if (type === "forget") body.ids = parsed.ids; else body.rollback_to_version_id = rollbackTo;
+    if (type === "forget") {
+      body.ids = parsed.ids;
+      body.justification_category = justification;
+      if (justification === "backdoor") body.backdoor_probe = {
+        feature_indices: probeFeatures.split(",").map(Number), values: probeValues.split(",").map(Number), target_class: Number(probeTarget),
+      };
+    } else body.rollback_to_version_id = rollbackTo;
     try {
       const r = await api.createRepair(body);
       setRaw(""); // sample IDs never linger in client state after submit
@@ -70,9 +80,22 @@ export function NewRepair() {
           <Field label="Model ID"><input className="input mono" value={modelId} onChange={(e) => setModelId(e.target.value.trim())} placeholder="UUID" /></Field>
         </div>
         {type === "forget" ? (
-          <Field label="Sample IDs" hint={parsed.problem ?? `${parsed.ids.length} unique · one per line · IDs are not shown again after submit`}>
-            <textarea className="area" value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} autoComplete="off" />
-          </Field>
+          <>
+            <Field label="Justification category">
+              <select className="select" value={justification} onChange={(e) => setJustification(e.target.value as typeof justification)}>
+                <option value="data_subject_request">Data subject request</option><option value="licence_revoked">Licence revoked</option>
+                <option value="poisoned_data">Poisoned data</option><option value="backdoor">Backdoor</option>
+              </select>
+            </Field>
+            {justification === "backdoor" && <div className="grid2">
+              <Field label="Probe feature indices" hint="Comma-separated, at most 16"><input className="input mono" value={probeFeatures} onChange={(e) => setProbeFeatures(e.target.value)} /></Field>
+              <Field label="Probe values"><input className="input mono" value={probeValues} onChange={(e) => setProbeValues(e.target.value)} /></Field>
+              <Field label="Target class"><input className="input mono" type="number" min={0} max={19} value={probeTarget} onChange={(e) => setProbeTarget(e.target.value)} /></Field>
+            </div>}
+            <Field label="Sample IDs" hint={parsed.problem ?? `${parsed.ids.length} unique · one per line · IDs are not shown again after submit`}>
+              <textarea className="area" value={raw} onChange={(e) => setRaw(e.target.value)} spellCheck={false} autoComplete="off" />
+            </Field>
+          </>
         ) : (
           <Field label="Roll back to version" hint={modelOk ? undefined : "Enter a model ID to load its versions"}>
             <select className="select" value={rollbackTo} onChange={(e) => setRollbackTo(e.target.value)}>

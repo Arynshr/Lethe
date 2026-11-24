@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/jobspec"
@@ -129,6 +130,66 @@ func (s *Service) ListStrategies(ctx context.Context) ([]store.Strategy, error) 
 	return store.ListStrategies(ctx, s.DB.Pool())
 }
 
+// Eligibility is a server-authoritative strategy choice with a closed reason code.
+type Eligibility struct {
+	Strategy        store.Strategy
+	Eligible        bool
+	Reason          string
+	ParameterSchema json.RawMessage
+}
+
+// EligibleStrategies filters installed strategies against immutable model template/mode facts.
+func (s *Service) EligibleStrategies(ctx context.Context, version uuid.UUID, required string) ([]Eligibility, error) {
+	mv, err := store.GetModelVersion(ctx, s.DB.Pool(), version)
+	if err != nil {
+		return nil, err
+	}
+	model, err := store.GetModel(ctx, s.DB.Pool(), mv.ModelID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := store.ListStrategies(ctx, s.DB.Pool())
+	if err != nil {
+		return nil, err
+	}
+	template := ""
+	mode := ""
+	if model.TemplateName != nil && model.TemplateVersion != nil && model.TrainingMode != nil {
+		template, mode = *model.TemplateName+"@"+*model.TemplateVersion, *model.TrainingMode
+	}
+	out := make([]Eligibility, 0, len(rows))
+	for _, strategy := range rows {
+		var manifest struct {
+			CompatibleTemplates []string        `json:"compatible_templates"`
+			CompatibleModes     []string        `json:"compatible_training_modes"`
+			ParameterSchema     json.RawMessage `json:"parameter_schema"`
+		}
+		if json.Unmarshal(strategy.Manifest, &manifest) != nil {
+			return nil, ErrValidation
+		}
+		item := Eligibility{Strategy: strategy, Eligible: true, ParameterSchema: manifest.ParameterSchema}
+		switch {
+		case !strategy.Enabled:
+			item.Eligible, item.Reason = false, "disabled"
+		case strategy.MinHardware == "gpu":
+			item.Eligible, item.Reason = false, "requires_gpu"
+		case template == "" || !contains(manifest.CompatibleTemplates, template):
+			item.Eligible, item.Reason = false, "template_incompatible"
+		case !contains(manifest.CompatibleModes, mode):
+			item.Eligible, item.Reason = false, "training_mode_incompatible"
+		case required == policy.RequireExact && !strategy.Exact:
+			item.Eligible, item.Reason = false, "guarantee_unmet"
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// ModelVersionEvaluations returns aggregate-only frozen evidence.
+func (s *Service) ModelVersionEvaluations(ctx context.Context, version uuid.UUID) ([]store.Evaluation, error) {
+	return store.ModelVersionEvaluations(ctx, s.DB.Pool(), version)
+}
+
 // SetStrategyEnabled (admin) enables or disables a registered strategy; audited in the same transaction.
 func (s *Service) SetStrategyEnabled(ctx context.Context, a Actor, id uuid.UUID, enabled bool) error {
 	if !a.atLeast("admin") {
@@ -214,7 +275,7 @@ func (s *Service) UploadDatasetVersion(ctx context.Context, a Actor, dataset uui
 		return store.DatasetVersion{}, err
 	}
 	vid := uuid.New()
-	key := "datasets/" + dataset.String() + "/" + vid.String() + "/data.safetensors"
+	key := "datasets/" + dataset.String() + "/" + vid.String() + "/data.parquet"
 	n, sum, err := s.FS.Put(ctx, key, []string{"datasets"}, body, s.MaxUpload, s.MinUpRate)
 	if err != nil {
 		return store.DatasetVersion{}, err
@@ -228,6 +289,18 @@ func (s *Service) UploadDatasetVersion(ctx context.Context, a Actor, dataset uui
 		var e error
 		if dv, e = store.AppendDatasetVersion(ctx, q, dataset, vid, expectedHead, key, sum, n); e != nil {
 			return e
+		}
+		jobID := uuid.New()
+		spec, err := json.Marshal(queue.EvaluateSpecV2{Kind: "evaluate", EvaluationKind: "dataset_validation",
+			DatasetVersionID: vid, Dataset: queue.DatasetRef{Key: key, Checksum: sum, SizeBytes: n}, Seed: 0,
+			Slots: []queue.Slot{}, CheckpointPrefix: "checkpoints/" + jobID.String()})
+		if err != nil {
+			return err
+		}
+		if _, _, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID,
+			DedupKey: "dataset-validation:" + vid.String(), Type: "evaluate", Backend: "local", Hardware: "cpu",
+			Spec: spec, SpecVersion: queue.SpecVersionEvaluateV2}); err != nil {
+			return err
 		}
 		return s.audit(ctx, q, a, audit.DatasetUpload, "dataset_version", vid, map[string]any{"size_bytes": n, "version_no": dv.VersionNo})
 	})
@@ -255,6 +328,37 @@ func (s *Service) CreateModel(ctx context.Context, a Actor, project uuid.UUID, n
 	return id, s.DB.Tx(ctx, func(q store.Q) error { return store.InsertModel(ctx, q, id, project, name) })
 }
 
+// CreateTemplatedModel creates a model whose template and training mode are immutable for its lineage (R-TPL).
+func (s *Service) CreateTemplatedModel(ctx context.Context, a Actor, project uuid.UUID, name, template, version, mode string) (uuid.UUID, error) {
+	if !a.atLeast("operator") {
+		return uuid.Nil, ErrForbidden
+	}
+	if !validName(name) || (mode != "standard" && mode != "sisa") {
+		return uuid.Nil, ErrValidation
+	}
+	cat, err := contracts.Templates()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	t, ok := cat.FindTemplate(template, version)
+	if !ok || !contains(t.TrainingModes, mode) {
+		return uuid.Nil, ErrValidation
+	}
+	id := uuid.New()
+	return id, s.DB.Tx(ctx, func(q store.Q) error {
+		return store.InsertTemplatedModel(ctx, q, id, project, name, &template, &version, &mode)
+	})
+}
+
+func contains(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
 // GetModel returns model metadata.
 func (s *Service) GetModel(ctx context.Context, id uuid.UUID) (store.Model, error) {
 	return store.GetModel(ctx, s.DB.Pool(), id)
@@ -267,11 +371,14 @@ func (s *Service) GetModelVersion(ctx context.Context, id uuid.UUID) (store.Mode
 
 // ExperimentInput is the validated request.
 type ExperimentInput struct {
-	ProjectID, ModelID, DatasetVersionID uuid.UUID
-	Backend                              string
-	Seed, MaxIter                        int
-	StrategyID                           *uuid.UUID // optional: run a registered, enabled strategy (SISA)
-	Shards, ShardDelayMs                 int
+	ProjectID, ModelID, DatasetVersionID        uuid.UUID
+	Backend                                     string
+	Seed, MaxIter                               int
+	TemplateName, TemplateVersion, TrainingMode string
+	Epochs, BatchSize, HiddenUnits              int
+	LearningRate, L2                            float64
+	StrategyID                                  *uuid.UUID // optional: run a registered, enabled strategy (SISA)
+	Shards, ShardDelayMs                        int
 }
 
 func validShards(in ExperimentInput) bool {
@@ -335,11 +442,15 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 		if err := store.ModelInProject(ctx, q, in.ModelID, in.ProjectID); err != nil {
 			return err
 		}
+		model, err := store.GetModel(ctx, q, in.ModelID)
+		if err != nil {
+			return err
+		}
 		d, err := store.DatasetInputScoped(ctx, q, in.DatasetVersionID, in.ProjectID)
 		if err != nil {
 			return err
 		}
-		if d.Status != "head" {
+		if d.Status != "head" || d.ValidationStatus != "valid" {
 			return store.ErrConflict
 		}
 		var strat *store.StrategyInfo
@@ -369,11 +480,41 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 			}
 		}
 		jobID, slot := uuid.New(), uuid.New()
-		spec, err := json.Marshal(queue.Spec{Kind: "train", ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID,
-			Dataset:          queue.DatasetRef{Key: d.Key, Checksum: d.Checksum, SizeBytes: d.SizeBytes},
-			Slots:            []queue.Slot{{SlotID: slot, Kind: "model", Key: "models/" + in.ModelID.String() + "/" + slot.String() + "/model.safetensors"}},
-			CheckpointPrefix: "checkpoints/" + jobID.String(), Params: queue.TrainParams{Seed: in.Seed, MaxIter: in.MaxIter, Shards: in.Shards, ShardDelayMs: in.ShardDelayMs},
-			Strategy: strategyRef(strat)})
+		dataset := queue.DatasetRef{Key: d.Key, Checksum: d.Checksum, SizeBytes: d.SizeBytes}
+		slots := []queue.Slot{{SlotID: slot, Kind: "model", Key: "models/" + in.ModelID.String() + "/" + slot.String() + "/model.safetensors"}}
+		var spec []byte
+		if model.TemplateName != nil {
+			if model.TemplateVersion == nil || model.TrainingMode == nil || in.TemplateName != *model.TemplateName ||
+				in.TemplateVersion != *model.TemplateVersion || in.TrainingMode != *model.TrainingMode {
+				return ErrValidation
+			}
+			if in.Epochs < 1 || in.Epochs > 50 || in.BatchSize < 1 || in.BatchSize > 512 || in.LearningRate < .000001 ||
+				in.LearningRate > 1 || in.L2 < 0 || in.L2 > 1 || (*model.TemplateName == "mlp_small" && (in.HiddenUnits < 1 || in.HiddenUnits > 64)) {
+				return ErrValidation
+			}
+			if *model.TrainingMode == "standard" && strat != nil || *model.TrainingMode == "sisa" && strat == nil {
+				return ErrValidation
+			}
+			if *model.TrainingMode == "standard" {
+				specVersion = queue.SpecVersionTrainV2
+				spec, err = json.Marshal(queue.TrainSpecV2{Kind: "train", ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID,
+					Dataset: dataset, Template: queue.TemplateRef{Name: *model.TemplateName, Version: *model.TemplateVersion}, TrainingMode: *model.TrainingMode,
+					Parameters: queue.TemplateParams{Epochs: in.Epochs, BatchSize: in.BatchSize, LearningRate: in.LearningRate, L2: in.L2,
+						Seed: in.Seed, HiddenUnits: in.HiddenUnits, Shards: in.Shards}, Slots: slots, CheckpointPrefix: "checkpoints/" + jobID.String()})
+			} else {
+				template := queue.TemplateRef{Name: *model.TemplateName, Version: *model.TemplateVersion}
+				parameters := queue.TemplateParams{Epochs: in.Epochs, BatchSize: in.BatchSize, LearningRate: in.LearningRate, L2: in.L2,
+					Seed: in.Seed, HiddenUnits: in.HiddenUnits, Shards: in.Shards}
+				spec, err = json.Marshal(queue.Spec{Kind: "train", ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID, Dataset: dataset,
+					Slots: slots, CheckpointPrefix: "checkpoints/" + jobID.String(), Params: queue.TrainParams{Seed: in.Seed, MaxIter: in.Epochs,
+						Shards: in.Shards, ShardDelayMs: in.ShardDelayMs}, Strategy: strategyRef(strat), Template: &template,
+					TrainingMode: *model.TrainingMode, Parameters: &parameters})
+			}
+		} else {
+			spec, err = json.Marshal(queue.Spec{Kind: "train", ModelID: in.ModelID, DatasetVersionID: in.DatasetVersionID, Dataset: dataset,
+				Slots: slots, CheckpointPrefix: "checkpoints/" + jobID.String(), Params: queue.TrainParams{Seed: in.Seed, MaxIter: in.MaxIter,
+					Shards: in.Shards, ShardDelayMs: in.ShardDelayMs}, Strategy: strategyRef(strat)})
+		}
 		if err != nil {
 			return err
 		}
@@ -485,6 +626,16 @@ func (s *Service) PromoteModelVersion(ctx context.Context, a Actor, id uuid.UUID
 		}
 		if creator == a.ID {
 			return ErrForbidden
+		}
+		templated, err := store.ModelHasTemplate(ctx, q, v.ModelID)
+		if err != nil {
+			return err
+		}
+		if templated {
+			ready, err := store.InitialPromotionReady(ctx, q, id)
+			if err != nil || !ready {
+				return store.ErrConflict
+			}
 		}
 		if err := store.PromoteModelVersion(ctx, q, v.ModelID, id, "ready"); err != nil {
 			return err

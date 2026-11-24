@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useId, useState, type ReactElement, type ReactNode } from "react";
 import type { ApiError } from "../api/client";
 import { label } from "../lib/format";
 
@@ -58,7 +58,9 @@ export function Table({ head, children }: { head: string[]; children: ReactNode 
 }
 
 export function Field({ label: l, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <div className="field"><label>{l}</label>{children}{hint && <span className="hint">{hint}</span>}</div>;
+  const id = useId();
+  const control = isValidElement(children) ? cloneElement(children as ReactElement<{ id?: string }>, { id }) : children;
+  return <div className="field"><label htmlFor={id}>{l}</label>{control}{hint && <span className="hint">{hint}</span>}</div>;
 }
 
 /** Two-step confirm without modals: first click arms, second confirms. */

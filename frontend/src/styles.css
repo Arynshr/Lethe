@@ -73,3 +73,5 @@ h2 { font-size: 12px; font-weight: 500; margin: 0 0 10px; color: var(--muted); t
 .login h1 { margin-bottom: 4px; }
 @media (max-width: 760px) { .app { grid-template-columns: 1fr; } .side { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); } .side .who { display: none; } .grid2 { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr; gap: 2px 0; } .kv dd { margin-bottom: 8px; } }
 .adv { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.section-gap { margin-top: 16px; }
+.link { border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; }

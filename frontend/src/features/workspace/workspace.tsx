@@ -1,0 +1,52 @@
+import { useState } from "react";
+import { ApiError } from "../../api/client";
+import { api } from "../../api/endpoints";
+import type { Session } from "../../api/types";
+import { Btn, ErrorNote, Field, PageHead, Table } from "../../components/ui";
+import { go } from "../../lib/router";
+import { can } from "../../lib/roles";
+import { useQuery } from "../../lib/use-query";
+
+export function ProjectsModels({ session }: { session: Session }) {
+  const projects = useQuery(() => api.projects(), []);
+  const templates = useQuery(() => api.templates(), []);
+  const [projectName, setProjectName] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [modelName, setModelName] = useState("");
+  const [template, setTemplate] = useState("logreg_softmax@1");
+  const [mode, setMode] = useState("standard");
+  const [error, setError] = useState<ApiError | null>(null);
+  const createProject = async () => { try { await api.createProject(projectName); setProjectName(""); projects.reload(); } catch (e) { setError(e as ApiError); } };
+  const createModel = async () => { try { const [template_name, template_version] = template.split("@"); const out = await api.createModel({ project_id: projectId, name: modelName, template_name, template_version, training_mode: mode }); go(`models/${out.id}`); } catch (e) { setError(e as ApiError); } };
+  return <><PageHead title="Projects and models" sub="Create bounded model lineages from installed templates" />
+    <ErrorNote error={error ?? projects.error ?? templates.error} />
+    <Table head={["Project", "ID", "Created"]}>{(projects.data?.items ?? []).map((p) => <tr key={p.id}><td>{p.name}</td><td className="mono">{p.id}</td><td>{new Date(p.created_at).toLocaleString()}</td></tr>)}</Table>
+    {can(session, "operator") && <div className="grid2 section-gap"><div className="card"><h2>New project</h2><Field label="Name"><input className="input" value={projectName} onChange={(e) => setProjectName(e.target.value)} /></Field><Btn kind="primary" disabled={!projectName} onClick={() => void createProject()}>Create project</Btn></div>
+      <div className="card"><h2>New model</h2><Field label="Project"><select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">Select…</option>{projects.data?.items.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}</select></Field>
+        <Field label="Name"><input className="input" value={modelName} onChange={(e) => setModelName(e.target.value)} /></Field>
+        <Field label="Template"><select className="select" value={template} onChange={(e) => setTemplate(e.target.value)}>{(templates.data?.templates ?? []).map((t) => <option key={`${String(t.name)}@${String(t.version)}`} value={`${String(t.name)}@${String(t.version)}`}>{String(t.name)}@{String(t.version)}</option>)}</select></Field>
+        <Field label="Training mode"><select className="select" value={mode} onChange={(e) => setMode(e.target.value)}><option value="standard">standard</option><option value="sisa">sisa</option></select></Field>
+        <Btn kind="primary" disabled={!projectId || !modelName} onClick={() => void createModel()}>Create model</Btn></div></div>}
+  </>;
+}
+
+export function DataTrain({ session }: { session: Session }) {
+  const projects = useQuery(() => api.projects(), []);
+  const [projectId, setProjectId] = useState(""); const [datasetName, setDatasetName] = useState("");
+  const [datasetId, setDatasetId] = useState(""); const [parent, setParent] = useState(""); const [file, setFile] = useState<File | null>(null);
+  const [modelId, setModelId] = useState(""); const [datasetVersionId, setDatasetVersionId] = useState("");
+  const [template, setTemplate] = useState("logreg_softmax"); const [mode, setMode] = useState("standard");
+  const [job, setJob] = useState(""); const [error, setError] = useState<ApiError | null>(null);
+  const createDataset = async () => { try { const out = await api.createDataset(projectId, datasetName); setDatasetId(out.id); } catch (e) { setError(e as ApiError); } };
+  const upload = async () => { if (!file) return; try { const out = await api.uploadDataset(datasetId, file, parent || undefined); setDatasetVersionId(String(out.id)); } catch (e) { setError(e as ApiError); } };
+  const train = async () => { try { const out = await api.train({ project_id: projectId, model_id: modelId, dataset_version_id: datasetVersionId, backend_type: "local", template_name: template, template_version: "1", training_mode: mode,
+      params: { seed: 7, epochs: 25, batch_size: 128, learning_rate: 0.05, l2: 0.0001, hidden_units: 32, shards: mode === "sisa" ? 4 : 0, max_iter: 100, shard_delay_ms: 0 } }); setJob(out.job_id); } catch (e) { setError(e as ApiError); } };
+  return <><PageHead title="Datasets and training" sub="Upload Parquet, wait for validation, then train" /><ErrorNote error={error} />
+    {!can(session, "operator") ? <div className="empty">Operator access is required.</div> : <div className="grid2">
+      <div className="card"><h2>1 · Dataset</h2><Field label="Project"><select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">Select…</option>{projects.data?.items.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}</select></Field><Field label="Dataset name"><input className="input" value={datasetName} onChange={(e) => setDatasetName(e.target.value)} /></Field><Btn disabled={!projectId || !datasetName} onClick={() => void createDataset()}>Create</Btn><Field label="Dataset ID"><input className="input mono" value={datasetId} onChange={(e) => setDatasetId(e.target.value)} /></Field></div>
+      <div className="card"><h2>2 · Upload version</h2><Field label="Parquet file"><input className="input" type="file" accept=".parquet,application/octet-stream" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field><Field label="Parent version (for append)"><input className="input mono" value={parent} onChange={(e) => setParent(e.target.value)} /></Field><Btn disabled={!datasetId || !file} onClick={() => void upload()}>Upload and validate</Btn><Field label="Dataset version ID"><input className="input mono" value={datasetVersionId} onChange={(e) => setDatasetVersionId(e.target.value)} /></Field></div>
+      <div className="card"><h2>3 · Train</h2><Field label="Model ID"><input className="input mono" value={modelId} onChange={(e) => setModelId(e.target.value)} /></Field><Field label="Template"><select className="select" value={template} onChange={(e) => setTemplate(e.target.value)}><option value="logreg_softmax">logreg_softmax@1</option><option value="mlp_small">mlp_small@1</option></select></Field><Field label="Mode"><select className="select" value={mode} onChange={(e) => setMode(e.target.value)}><option value="standard">standard</option><option value="sisa">sisa</option></select></Field><Btn kind="primary" disabled={!projectId || !modelId || !datasetVersionId} onClick={() => void train()}>Start training</Btn>{job && <p className="hint">Job <button className="link" onClick={() => go(`jobs/${job}`)}>{job}</button></p>}</div>
+      <div className="card"><h2>Validation status</h2><p className="hint">Open the returned dataset version or Jobs screen to inspect aggregate validation. Training is server-gated until status is <b>valid</b>.</p>{datasetVersionId && <Btn onClick={() => void api.datasetVersion(datasetVersionId).then((v) => window.alert(JSON.stringify(v, null, 2))).catch((e) => setError(e as ApiError))}>Refresh validation</Btn>}</div>
+    </div>}
+  </>;
+}
