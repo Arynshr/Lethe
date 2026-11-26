@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useId, useState, type ReactElement, type ReactNode } from "react";
 import type { ApiError } from "../api/client";
 import { label } from "../lib/format";
 
@@ -58,7 +58,9 @@ export function Table({ head, children }: { head: string[]; children: ReactNode 
 }
 
 export function Field({ label: l, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <div className="field"><label>{l}</label>{children}{hint && <span className="hint">{hint}</span>}</div>;
+  const id = useId();
+  const control = isValidElement(children) ? cloneElement(children as ReactElement<{ id?: string }>, { id }) : children;
+  return <div className="field"><label htmlFor={id}>{l}</label>{control}{hint && <span className="hint">{hint}</span>}</div>;
 }
 
 /** Two-step confirm without modals: first click arms, second confirms. */
@@ -70,5 +72,39 @@ export function Confirm({ children, onConfirm, kind, disabled }: { children: Rea
       <Btn kind={kind} onClick={() => { setArmed(false); onConfirm(); }}>Confirm</Btn>
       <Btn kind="ghost" onClick={() => setArmed(false)}>Back</Btn>
     </span>
+  );
+}
+
+export function Kpi({ value, label: l, tone }: { value: ReactNode; label: string; tone?: "ok" | "warn" | "bad" }) {
+  return <div className={`kpi ${tone ?? ""}`}><b>{value}</b><span>{l}</span></div>;
+}
+
+const FLOW: readonly string[] = ["pending", "strategy_selected", "running", "evaluating", "pending_approval", "completed"];
+
+/** Repair lifecycle position; display only — the server owns every transition. */
+export function StatusTrack({ status }: { status: string }) {
+  const idx = FLOW.indexOf(status);
+  const ended = idx < 0;
+  return (
+    <ol className="track" aria-label="Repair progress">
+      {FLOW.map((s, i) => {
+        const cls = ended ? "" : i < idx || status === "completed" ? "done" : i === idx ? "now" : "";
+        return <li key={s} className={cls} aria-current={cls === "now" ? "step" : undefined}><span className="dot">{cls === "done" ? "✓" : i + 1}</span>{label(s)}</li>;
+      })}
+      {ended && <li className="stop"><span className="dot">!</span>{label(status)}</li>}
+    </ol>
+  );
+}
+
+/** Informational setup steps; gating stays server-side. */
+export function Stepper({ steps, current }: { steps: string[]; current: number }) {
+  return (
+    <ol className="track" aria-label="Setup progress">
+      {steps.map((s, i) => (
+        <li key={s} className={i < current ? "done" : i === current ? "now" : ""} aria-current={i === current ? "step" : undefined}>
+          <span className="dot">{i < current ? "✓" : i + 1}</span>{s}
+        </li>
+      ))}
+    </ol>
   );
 }

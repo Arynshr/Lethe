@@ -9,8 +9,10 @@ import (
 
 	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
+	"lethe/control-plane/internal/jobspec"
 	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/queue"
+	"lethe/control-plane/internal/registry"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/workerapi"
@@ -171,16 +173,27 @@ func (s *Service) OnValidate(ctx context.Context, q store.Q, c workerapi.Complet
 			return "base_dataset_moved", nil
 		}
 	case "evaluate":
+		var eval queue.EvaluateSpecV2
+		_ = json.Unmarshal(c.Spec, &eval)
+		if eval.EvaluationKind == "influence_precheck" {
+			if r.Status != policy.StPending || precheckMetricsValid(r, c.Metrics) != nil {
+				return "precheck_out_of_contract", nil
+			}
+			return "", nil
+		}
+		if eval.EvaluationKind != "candidate" || eval.Profile == nil {
+			return "evaluation_kind_out_of_contract", nil
+		}
 		if r.Status != policy.StEvaluating {
 			return "repair_not_evaluating", nil
 		}
 		// Exactly the catalogued metrics, finite, in range and integral where declared: an out-of-contract value
 		// (accuracy 20, negative row count) must never reach pending_approval or the approver's advisory flags.
-		enums, err := contracts.Default()
+		catalogue, err := contracts.Metrics()
 		if err != nil {
 			return "", err
 		}
-		if enums.CheckEvalMetrics(c.Metrics) != nil {
+		if catalogue.CheckEvidenceMetrics(c.Metrics) != nil {
 			return "metrics_out_of_contract", nil
 		}
 	default:
@@ -199,16 +212,43 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 	}
 	rid := r.ID
 	if c.Type == "evaluate" {
+		var eval queue.EvaluateSpecV2
+		_ = json.Unmarshal(c.Spec, &eval)
+		if eval.EvaluationKind == "influence_precheck" {
+			return s.onPrecheckCompleted(ctx, q, r, eval, c)
+		}
 		if r.CandidateModelID == nil {
 			return store.ErrConflict
 		}
-		if err := store.TransitionRepair(ctx, q, r.ID, policy.StEvaluating, policy.StPendingApproval, store.RepairPatch{}); err != nil {
+		retain, ok := metricInterval(c.Metrics, "delta.retain.accuracy")
+		code := ""
+		to := policy.StPendingApproval
+		switch policy.HigherAtLeast(func() *policy.Interval {
+			if !ok {
+				return nil
+			}
+			return &retain
+		}(), -eval.Profile.RetainDropMax, eval.Profile.MinForgetN) {
+		case policy.RuleUnavailable:
+			to, code = policy.StInfeasible, "evidence_insufficient"
+		case policy.RuleFail:
+			to, code = policy.StInfeasible, "hard_rule_failed"
+		}
+		patch := store.RepairPatch{}
+		if code != "" {
+			patch.InfeasibleCode = &code
+		}
+		if err := store.TransitionRepair(ctx, q, r.ID, policy.StEvaluating, to, patch); err != nil {
 			return err
 		}
-		if err := store.SetModelVersionStatus(ctx, q, *r.CandidateModelID, "candidate", "pending_approval"); err != nil {
+		modelStatus := "pending_approval"
+		if to == policy.StInfeasible {
+			modelStatus = "discarded"
+		}
+		if err := store.SetModelVersionStatus(ctx, q, *r.CandidateModelID, "candidate", modelStatus); err != nil {
 			return err
 		}
-		return audit.Write(ctx, q, audit.Entry{Action: audit.RepairEvaluated, ResourceType: "repair", ResourceID: &rid})
+		return audit.Write(ctx, q, audit.Entry{Action: audit.CandidateEvaluationCompleted, ResourceType: "repair", ResourceID: &rid})
 	}
 	var spec queue.UnlearnSpec
 	if err := json.Unmarshal(c.Spec, &spec); err != nil {
@@ -251,22 +291,229 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 	if err != nil {
 		return err
 	}
+	model, err := store.GetModel(ctx, q, r.TargetModelID)
+	if err != nil || model.TemplateName == nil || model.TemplateVersion == nil || model.TrainingMode == nil {
+		return policy.ErrIndeterminate
+	}
+	origin, err := store.OriginatingTrainSpec(ctx, q, r.BaseModelVersionID)
+	if err != nil {
+		return err
+	}
+	var train queue.TrainSpecV2
+	if err := json.Unmarshal(origin, &train); err != nil || train.Template.Name == "" {
+		return policy.ErrIndeterminate
+	}
+	profile := s.Profile
+	if profile.ID == "" {
+		profile = defaultProfile()
+	}
+	var probe *queue.BackdoorProbe
+	if len(r.BackdoorProbe) > 0 {
+		var value queue.BackdoorProbe
+		if err := json.Unmarshal(r.BackdoorProbe, &value); err != nil {
+			return policy.ErrIndeterminate
+		}
+		probe = &value
+	}
 	evalID := s.NewID()
-	ev := queue.EvaluateSpec{Kind: "evaluate", RepairID: r.ID, ModelID: base.ModelID, DatasetVersionID: ds.ID,
-		Dataset:        queue.DatasetRef{Key: ds.Key, Checksum: ds.Checksum, SizeBytes: ds.SizeBytes},
-		BaseModel:      queue.ArtifactRef{Key: *base.Key, Checksum: *base.Checksum},
-		CandidateModel: queue.ArtifactRef{Key: mod.Key, Checksum: mod.Checksum}, CandidateExclusion: queue.ArtifactRef{Key: excl.Key, Checksum: excl.Checksum},
-		IDList: queue.ArtifactRef{Key: idKey, Checksum: idSum}, Slots: []queue.Slot{}, CheckpointPrefix: "checkpoints/" + evalID.String(), Seed: 0}
+	template := queue.TemplateRef{Name: *model.TemplateName, Version: *model.TemplateVersion}
+	ev := queue.EvaluateSpecV2{Kind: "evaluate", EvaluationKind: "candidate", RepairID: &r.ID, ModelID: &base.ModelID,
+		ModelVersionID: &candModel, DatasetVersionID: spec.CandidateDataset.VersionID,
+		Dataset:            queue.DatasetRef{Key: ds.Key, Checksum: ds.Checksum, SizeBytes: ds.SizeBytes},
+		BaseModel:          &queue.ArtifactRef{Key: *base.Key, Checksum: *base.Checksum},
+		CandidateModel:     &queue.ArtifactRef{Key: mod.Key, Checksum: mod.Checksum},
+		CandidateExclusion: &queue.ArtifactRef{Key: excl.Key, Checksum: excl.Checksum},
+		IDList:             &queue.ArtifactRef{Key: idKey, Checksum: idSum}, Profile: &profile, BackdoorProbe: probe,
+		Template: &template, TrainingMode: *model.TrainingMode, Parameters: &train.Parameters, Seed: train.Parameters.Seed,
+		Slots: []queue.Slot{}, CheckpointPrefix: "checkpoints/" + evalID.String()}
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
 	jid, _, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: evalID, CreatedBy: r.RequestedBy, DedupKey: "eval:" + evalID.String(), Type: "evaluate",
-		Backend: backend, Hardware: "cpu", Spec: raw, SpecVersion: queue.SpecVersionEvaluate, SkipAdmission: true})
+		Backend: backend, Hardware: "cpu", Spec: raw, SpecVersion: queue.SpecVersionEvaluateV2, SkipAdmission: true})
 	if err != nil {
 		return err
 	}
 	return store.SetJobRepair(ctx, q, jid, r.ID)
+}
+
+func precheckMetricsValid(r store.Repair, metrics map[string]float64) error {
+	required := []string{"counts.submitted", "counts.matched", "counts.in_train", "counts.unknown", "counts.already_forgotten"}
+	for _, name := range required {
+		value, ok := metrics[name]
+		if !ok || value < 0 || value != float64(int(value)) {
+			return workerapi.ErrInvalidResult
+		}
+	}
+	if r.Submitted == nil || int(metrics["counts.submitted"]) != *r.Submitted ||
+		int(metrics["counts.matched"])+int(metrics["counts.unknown"]) != *r.Submitted ||
+		int(metrics["counts.in_train"]) > int(metrics["counts.matched"]) {
+		return workerapi.ErrInvalidResult
+	}
+	if int(metrics["counts.in_train"]) == 0 {
+		return nil
+	}
+	for _, name := range []string{"influence.loss_gap", "influence.mia_advantage"} {
+		if _, ok := metricInterval(metrics, name); !ok {
+			return workerapi.ErrInvalidResult
+		}
+	}
+	if r.Justification != nil && *r.Justification == policy.JustificationBackdoor {
+		if _, ok := metricInterval(metrics, "base.probe.asr"); !ok {
+			return workerapi.ErrInvalidResult
+		}
+	}
+	return nil
+}
+
+func metricInterval(metrics map[string]float64, name string) (policy.Interval, bool) {
+	point, a := metrics[name]
+	low, b := metrics[name+".ci_low"]
+	high, c := metrics[name+".ci_high"]
+	n, d := metrics[name+".n"]
+	return policy.Interval{Point: point, Low: low, High: high, N: int(n)}, a && b && c && d && n == float64(int(n)) && n >= 0 && low <= high
+}
+
+func stringIn(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) onPrecheckCompleted(ctx context.Context, q store.Q, r store.Repair, eval queue.EvaluateSpecV2, c workerapi.Completed) error {
+	if r.Justification == nil || eval.Profile == nil || r.BaseDatasetVersionID == nil || r.IDListArtifactID == nil {
+		return policy.ErrIndeterminate
+	}
+	input := policy.PrecheckInput{Category: *r.Justification, InTrain: int(c.Metrics["counts.in_train"]),
+		Probe: len(r.BackdoorProbe) > 0, Metrics: map[string]policy.Interval{}}
+	for _, name := range []string{"influence.loss_gap", "influence.mia_advantage", "base.probe.asr"} {
+		if value, ok := metricInterval(c.Metrics, name); ok {
+			input.Metrics[name] = value
+		}
+	}
+	decision, err := policy.DecidePrecheck(input, policy.EvidenceProfile{MinForgetN: eval.Profile.MinForgetN,
+		LossMargin: eval.Profile.LossMargin, MIAMargin: eval.Profile.MIAMargin, ASRFloor: eval.Profile.ASRFloor,
+		RetainDropMax: eval.Profile.RetainDropMax, BootstrapB: eval.Profile.BootstrapB, Confidence: eval.Profile.Confidence})
+	if err != nil {
+		return err
+	}
+	unknown := int(c.Metrics["counts.unknown"])
+	already := int(c.Metrics["counts.already_forgotten"])
+	inTrain := int(c.Metrics["counts.in_train"])
+	patch := store.RepairPatch{PrecheckOutcome: &decision.Outcome, Unknown: &unknown, AlreadyForgotten: &already, Forgotten: &inTrain}
+	if !decision.Proceed {
+		patch.InfeasibleCode = &decision.Code
+		if err := store.TransitionRepair(ctx, q, r.ID, policy.StPending, policy.StInfeasible, patch); err != nil {
+			return err
+		}
+		if err := audit.Write(ctx, q, audit.Entry{Action: audit.RepairInfeasible, ResourceType: "repair", ResourceID: &r.ID,
+			Meta: map[string]any{"code": decision.Code}}); err != nil {
+			return err
+		}
+		return audit.Write(ctx, q, audit.Entry{Action: audit.InfluencePrecheckCompleted, ResourceType: "repair", ResourceID: &r.ID,
+			Meta: map[string]any{"outcome": decision.Outcome}})
+	}
+	backend, err := store.JobBackend(ctx, q, c.Job)
+	if err != nil {
+		return err
+	}
+	if err := s.enqueueUnlearn(ctx, q, r, backend, patch); err != nil {
+		return err
+	}
+	return audit.Write(ctx, q, audit.Entry{Action: audit.InfluencePrecheckCompleted, ResourceType: "repair", ResourceID: &r.ID,
+		Meta: map[string]any{"outcome": decision.Outcome}})
+}
+
+// enqueueUnlearn performs the server-authoritative strategy filter and creates one bounded unlearn job. It is shared
+// by the root pre-check and linked attempts, which reuse the root's frozen pre-check evidence.
+func (s *Service) enqueueUnlearn(ctx context.Context, q store.Q, r store.Repair, backend string, patch store.RepairPatch) error {
+	if r.BaseDatasetVersionID == nil || r.IDListArtifactID == nil {
+		return policy.ErrIndeterminate
+	}
+	strategies, err := store.EnabledStrategies(ctx, q)
+	if err != nil {
+		return err
+	}
+	model, err := store.GetModel(ctx, q, r.TargetModelID)
+	if err != nil {
+		return err
+	}
+	if model.TemplateName == nil || model.TemplateVersion == nil || model.TrainingMode == nil {
+		return policy.ErrIndeterminate
+	}
+	template := *model.TemplateName + "@" + *model.TemplateVersion
+	filtered := make([]store.StrategyInfo, 0, len(strategies))
+	for _, strategy := range strategies {
+		if r.StrategyID != nil && strategy.ID != *r.StrategyID {
+			continue
+		}
+		if strategy.MinHardware == "gpu" || !stringIn(strategy.Templates, template) || !stringIn(strategy.Modes, *model.TrainingMode) {
+			continue
+		}
+		filtered = append(filtered, strategy)
+	}
+	pick, err := policy.SelectStrategy(candidates(filtered), r.RequiredGuarantee)
+	if err != nil {
+		return policy.ErrStrategyIneligible
+	}
+	var strategy store.StrategyInfo
+	for _, item := range filtered {
+		if item.ID == pick.ID {
+			strategy = item
+			break
+		}
+	}
+	dataset, err := store.GetDatasetVersionFull(ctx, q, *r.BaseDatasetVersionID)
+	if err != nil {
+		return err
+	}
+	base, err := store.GetModelVersionFull(ctx, q, r.BaseModelVersionID)
+	if err != nil || base.Key == nil || base.Checksum == nil {
+		return policy.ErrIndeterminate
+	}
+	idKey, idChecksum, err := store.ArtifactRefByID(ctx, q, *r.IDListArtifactID)
+	if err != nil {
+		return err
+	}
+	jobID, candidateID := s.NewID(), s.NewID()
+	datasetRef := queue.DatasetRef{Key: dataset.Key, Checksum: dataset.Checksum, SizeBytes: dataset.SizeBytes}
+	if dataset.ExclusionKey != nil && dataset.ExclusionHash != nil {
+		datasetRef.Exclusion = &queue.ArtifactRef{Key: *dataset.ExclusionKey, Checksum: *dataset.ExclusionHash}
+	}
+	params := map[string]any{}
+	if len(r.StrategyParams) > 0 && json.Unmarshal(r.StrategyParams, &params) != nil {
+		return registry.ErrValidation
+	}
+	spec := queue.UnlearnSpec{Kind: "unlearn", Strategy: queue.StrategyRef{Name: strategy.Name, Version: strategy.Version},
+		RepairID: r.ID, ModelID: r.TargetModelID, DatasetVersionID: dataset.ID, Dataset: datasetRef,
+		BaseModel: queue.ArtifactRef{Key: *base.Key, Checksum: *base.Checksum}, IDList: queue.ArtifactRef{Key: idKey, Checksum: idChecksum},
+		CandidateDataset: queue.CandidateDataset{VersionID: candidateID, Key: "datasets/" + dataset.DatasetID.String() + "/" + candidateID.String() + "/data.parquet"},
+		Slots:            []queue.Slot{}, CheckpointPrefix: "checkpoints/" + jobID.String(), StrategyParams: params}
+	raw, err := json.Marshal(spec)
+	if err != nil || jobspec.Validate(strategy.Schema, raw) != nil {
+		return registry.ErrValidation
+	}
+	jid, _, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: r.RequestedBy,
+		DedupKey: "unlearn:" + r.ID.String(), Type: "unlearn", Backend: backend, Hardware: strategy.MinHardware,
+		Spec: raw, SpecVersion: queue.SpecVersionUnlearnV2, SkipAdmission: true})
+	if err != nil {
+		return err
+	}
+	if err := store.SetJobStrategy(ctx, q, jid, strategy.ID); err != nil {
+		return err
+	}
+	if err := store.SetJobRepair(ctx, q, jid, r.ID); err != nil {
+		return err
+	}
+	patch.StrategyID = &strategy.ID
+	if err := store.TransitionRepair(ctx, q, r.ID, policy.StPending, policy.StStrategySelected, patch); err != nil {
+		return err
+	}
+	return nil
 }
 
 // OnJobEnded ends the repair of a job that failed or was cancelled without a usable result and discards candidates.

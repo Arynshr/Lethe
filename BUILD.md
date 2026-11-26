@@ -1,265 +1,315 @@
-# Lethe — Phase 0: Build, Run, Test (WSL2 + uv)
+# Lethe — Build, Run, and Verify
 
-Control plane (Go + Fiber v2) · Postgres · Python worker (uv) · curl-driven. No frontend in Phase 0.
-Rules of the road: `instructions.md`, `security.md`. Never `cat .env`, `env`, `printenv`, or `docker compose config` — they print secrets.
+Lethe consists of four local processes:
 
----
-
-## 0. Mental model (read once)
-
+```text
+Browser ──HTTP──> Vite :5173 (development only)
+                    │ /v1 proxy
+                    v
+Browser ──HTTP──> control plane :8080 ──SQL──> PostgreSQL :5432
+                         ^
+                         │ worker REST API
+                    Python worker
 ```
-curl / scripts ──HTTP :8080──> control-plane (Go) ──SQL──> Postgres (docker, 127.0.0.1:5432)
-                                      ▲
-worker (Python, uv) ──outbound HTTP, Bearer lw_… token──┘      shared artifact dir: .data/artifacts
+
+In an embedded build, the control plane serves the compiled frontend itself on port `8080`; Vite is not needed.
+PostgreSQL is the job queue and source of truth. Workers pull jobs, and the control plane never launches them.
+
+Run repository commands from the repository root unless a command explicitly starts with `cd frontend` or
+`cd worker-runtime`. Never print `.env`, `.env.worker`, `.data/demo/credentials.env`, or the full process environment.
+
+## 1. Prerequisites
+
+- Go matching the version in `go.mod` (currently Go 1.27.4).
+- Python 3.11 or newer and `uv`.
+- Node.js with npm.
+- Docker Engine with the Compose v2 plugin (`docker compose`, not legacy `docker-compose`).
+- `make`, `git`, `curl`, OpenSSL, and a C compiler (`go test -race` requires cgo).
+- Linux or WSL2. Under WSL2, keep the checkout on the Linux filesystem, not under `/mnt/c`.
+
+Confirm the main tools:
+
+```bash
+go version
+uv --version
+node --version
+npm --version
+docker version
+docker compose version
 ```
-- The `jobs` table is the queue. The worker **pulls** (`/v1/worker/claim`); the server never launches it.
-- Two DB roles: `lethe_migrator` (DDL, used only by `migrate`) and `lethe_app` (DML, used by the server).
-- Server and worker share a **filesystem artifact directory** in dev. Both must resolve to the same path.
-- `make dev` only starts Postgres. The server and worker are started by you (§6) or by `make demo`.
 
----
+If `docker compose` is unavailable or the Docker daemon is not reachable, PostgreSQL cannot start and the server,
+integration tests, and full smoke tests will fail.
 
-## 1. WSL2 prerequisites
+## 2. Install dependencies
 
-**Do this first — it prevents ~80% of problems.**
+The repository lockfiles are authoritative. Do not run `go mod tidy`, `uv lock`, or `npm install` merely to set up a
+checkout because those commands can rewrite dependency metadata.
 
-1. WSL2 with Ubuntu 22.04/24.04: in PowerShell `wsl --install -d Ubuntu`, then `wsl --status` must show *Default Version: 2*.
-2. **Keep the repo on the Linux filesystem** (`~/lethe`), never under `/mnt/c/...`. `/mnt/c` is slow, breaks file modes (`0600`/`0700` checks), and causes CRLF and watcher problems.
-3. Docker: either
-   - Docker Desktop → Settings → Resources → WSL Integration → enable your Ubuntu distro; or
-   - native Docker Engine inside WSL (`docker.io` + `docker-compose-v2`, `sudo usermod -aG docker $USER`, then restart the WSL shell).
-   Check: `docker version` and `docker compose version` (must be Compose **v2**, i.e. `docker compose`, not `docker-compose`).
-4. System packages:
-   ```
-   sudo apt update && sudo apt install -y build-essential make curl openssl unzip git python3
-   ```
-   `build-essential` (gcc) is **required**: `go test -race` needs cgo.
-5. Go (latest stable). Don't use `apt install golang` (too old). Install from https://go.dev/dl/ :
-   ```
-   sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.XX.X.linux-amd64.tar.gz
-   echo 'export PATH=$PATH:/usr/local/go/bin:$HOME/go/bin' >> ~/.bashrc && source ~/.bashrc
-   go version
-   ```
-6. uv: `curl -LsSf https://astral.sh/uv/install.sh | sh` then reopen the shell; `uv --version`.
-7. Line endings (if the repo came from Windows/zip): `sudo apt install -y dos2unix && find . -name '*.sh' -exec dos2unix {} +` and `git config --global core.autocrlf input`.
-
----
-
-## 2. Get the code
-
-```
-cd ~ && unzip lethe-phase0-complete.zip && cd src     # or: git clone … && cd lethe
-chmod +x scripts/*.sh
-ls Makefile go.mod control-plane worker-runtime          # sanity check you're at the repo root
-```
-All commands below run from the repo root.
-
----
-
-## 3. One-time online bootstrap
-
-```
-go mod tidy                      # writes go.sum. Review the resolved versions in git diff.
+```bash
+go mod download
 go mod verify
-(cd worker-runtime && uv lock && uv sync --frozen)   # hashed lockfile + venv (.venv), includes dev tools
+
+cd worker-runtime
+uv sync --frozen
+cd ..
+
+cd frontend
+npm ci --ignore-scripts
+cd ..
 ```
-- `go.mod` pins a `go` version. If your Go is older, Go auto-downloads the toolchain (needs network). If that version does not exist, edit the `go` line to your installed version and re-run `go mod tidy`.
-- Python ≥ 3.11 is required; uv will fetch one if needed (`uv python install 3.12`).
 
-### Pin Postgres by digest (mandatory)
-`make setup` refuses unpinned images.
+## 3. Initialize the local application
+
+The PostgreSQL image must be pinned by digest. On a checkout without `.env`, export a verified official image first:
+
+```bash
+export POSTGRES_IMAGE='postgres:<major>@sha256:<verified-64-hex-digest>'
+make init
 ```
-docker pull postgres:17                                   # use the current stable major
-docker buildx imagetools inspect postgres:17 | head -5     # shows the manifest-list digest
-export POSTGRES_IMAGE='postgres:17@sha256:<64-hex-digest>'
+
+`make init` performs the supported idempotent initialization sequence:
+
+1. Creates `.env` with mode `0600` if it does not exist.
+2. Starts PostgreSQL and reconciles the migrator and application database roles.
+3. Applies migrations.
+4. Ensures the bootstrap administrator and system identity exist.
+5. Builds the embedded frontend.
+
+It reuses existing secrets and persistent database state; it does not rotate credentials. After a reboot, restart only
+PostgreSQL with:
+
+```bash
+make dev
 ```
-Compare the digest against Docker Hub's official `postgres` page. Add the export to `~/.bashrc` if you want it persistent (it is not a secret).
 
----
+Useful initialization checks:
 
-## 4. Setup, start DB, migrate
-
+```bash
+make check-config
+make test-grants
 ```
-make setup      # generates .env (0600, not printed), starts Postgres, creates roles
-make migrate    # applies migrations as lethe_migrator
-make test-grants   # proves lethe_app cannot UPDATE/DELETE/TRUNCATE audit_logs or run DDL
-make check-config  # validates config; prints non-secret settings only
+
+`make dev` starts PostgreSQL only. It does not migrate the schema, start the API, start a worker, or start Vite.
+
+## 4. Run the entire app for development
+
+Use three terminals after `make init`.
+
+### Terminal A — control plane
+
+```bash
+make serve
 ```
-- `make setup` **refuses to overwrite** an existing `.env`. To start over: `make reset` (confirms, drops volumes and `.data/`).
-- After a reboot / `wsl --shutdown`: `make dev` (restarts Postgres; data persists in the `pgdata` volume).
-- Port 5432 is bound to `127.0.0.1` only.
 
----
+The API and embedded frontend listen on `http://127.0.0.1:8080`.
 
-## 5. Build, lint, test
+On the first run, prepare the protected demo users, worker token, and browser-demo data while the server is running:
 
-| Command | What it does | Needs |
+```bash
+make demo-setup
+```
+
+This command is safe to rerun. It stores local login material under `.data/demo/`; do not print or commit those files.
+
+### Terminal B — worker
+
+```bash
+make worker-host
+```
+
+The worker loads its protected token, connects outbound to the control plane, and uses `.data/artifacts` in the local
+filesystem backend. A worker is required for training, evaluation, repair, and drift jobs, but not for simply browsing
+the UI.
+
+### Terminal C — Vite frontend
+
+```bash
+cd frontend
+npm run dev
+```
+
+Open `http://127.0.0.1:5173/`. Vite serves the frontend and proxies `/v1/*` to the control plane on port `8080`, so no
+development CORS configuration is required.
+
+Current routes:
+
+- `#/` — public landing page when signed out.
+- `#/login` — sign-in page.
+- `#/overview` — default signed-in page.
+- Deep links such as `#/repairs/<uuid>` show sign-in when necessary and resume after authentication.
+
+Stop the foreground server, worker, and Vite processes with `Ctrl-C`. Stop PostgreSQL while preserving its volume with:
+
+```bash
+make down
+```
+
+## 5. Run the embedded production-style app
+
+The frontend is embedded into the Go binary at compile time. Rebuild the Go binary after every frontend build:
+
+```bash
+make build
+make serve
+```
+
+Open `http://127.0.0.1:8080/`. Do not run Vite for this mode. Start `make worker-host` in another terminal if workflows
+that execute jobs are required.
+
+`make build-ui` rebuilds only `frontend/dist`. `make build` runs `build-ui` first and then `go build ./...`, ensuring the
+new frontend output is embedded.
+
+## 6. Health and smoke checks
+
+With the control plane running:
+
+```bash
+curl -i http://127.0.0.1:8080/healthz
+curl -i http://127.0.0.1:8080/readyz
+curl -I http://127.0.0.1:8080/
+curl -I http://127.0.0.1:8080/fonts/inter-variable.woff2
+curl -I http://127.0.0.1:8080/fonts/jetbrains-mono-variable.woff2
+curl -i http://127.0.0.1:8080/v1/unknown
+```
+
+Expected results:
+
+- `/readyz` is successful only when PostgreSQL and required application state are ready.
+- The UI response retains the locked-down CSP, including `font-src 'self'`.
+- Both fonts return `200` and `Content-Type: font/woff2`.
+- `/v1/unknown` returns a JSON `404`, never the SPA shell.
+
+Browser smoke checks:
+
+1. `#/` displays the landing page.
+2. `#/login` signs in and lands on `#/overview`.
+3. A signed-out repair deep link returns to that repair after login.
+4. Sign-out returns to the login or landing page.
+5. Viewer, operator, and admin accounts see only the appropriate repair and strategy controls.
+6. A self-requested repair shows that a different administrator must approve it.
+
+## 7. Frontend commands
+
+Run these from `frontend/`:
+
+| Command | Purpose |
+|---|---|
+| `npm ci --ignore-scripts` | Reproduce the locked dependency tree without package lifecycle scripts. |
+| `npm run dev` | Start Vite on `127.0.0.1:5173` with the `/v1` proxy. |
+| `npm run typecheck` | Run strict TypeScript checking without emitting files. |
+| `npm run lint` | Run ESLint over frontend sources. |
+| `npm test` | Run Vitest component/unit tests once. |
+| `npm run test:e2e` | Run the Playwright browser specification; Playwright starts/reuses Vite. |
+| `npm run build` | Typecheck and create the production frontend in `dist/`. |
+| `npm run fmt` | Rewrite frontend source formatting with Prettier. |
+
+Production artifact checks:
+
+```bash
+cd frontend
+npm run typecheck
+npm run lint
+npm test
+npm run build
+
+test -d dist/fonts
+test -z "$(find dist -type f -name '*.map' -print -quit)"
+! grep -q 'style=' dist/index.html
+```
+
+The two WOFF2 files and their OFL licences are tracked in `frontend/public/fonts/` and copied to `dist/fonts/` by Vite.
+
+## 8. Repository commands
+
+| Command | Purpose and important behavior |
+|---|---|
+| `make setup` | Generate/reuse `.env`, start PostgreSQL, and reconcile DB roles. Does not migrate. |
+| `make init` | Run setup, migrations, admin initialization, and the frontend build. |
+| `make dev` | Start and health-check PostgreSQL only. |
+| `make migrate` | Apply migrations through the restricted migrator role. |
+| `make bootstrap-admin` | Idempotently ensure the first admin and system identity exist. |
+| `make serve` | Start the control plane on `127.0.0.1:8080`. |
+| `make worker-host` | Start the local Python worker in the foreground. |
+| `make demo-setup` | Prepare protected identities/data for the manual browser demo. |
+| `make doctor` | Validate DB/schema/admin/artifacts and the configured worker/plugins. Run after demo setup. |
+| `make psql` | Open psql as the restricted `lethe_app` role. |
+| `make build-ui` | Build only the Vite frontend. |
+| `make build` | Build the frontend, then compile all Go packages with the UI embedded. |
+| `make fmt` | Rewrite Go and Python formatting. Review the resulting diff. |
+| `make format-check` | Check Go/Python formatting without rewriting files. |
+| `make lint` | Run Go vet, static security gates, Ruff, Pyright, and frontend ESLint. |
+| `make test` | Run Go race/unit tests, Python tests, and frontend Vitest tests. |
+| `make test-int` | Run real-PostgreSQL integration tests. Requires `make dev`. |
+| `make test-grants` | Run focused migration and database-grant integration tests. |
+| `make fuzz-smoke` | Run the bounded API/store/worker adversarial test subset. |
+| `make supply-chain-check` | Validate pins and required lockfiles. |
+| `make check` | Run supply-chain, format, lint, unit, integration, and build gates. Requires PostgreSQL. |
+| `make demo` | Run the normal real-server/real-worker API flow. |
+| `make demo-fault` | Exercise worker death, lease reclaim, checkpoint resume, and zombie rejection. |
+| `make demo-phase2` | Exercise evidence, repair, separation-of-duties approval, and promotion. |
+| `make demo-phase3` | Exercise the Phase 3 drift/metrics scenario. |
+| `make test-e2e` | Run all phase demos: normal, fault, Phase 2, and Phase 3. |
+| `make demo-clean` | Clean narrowly scoped state from interrupted demo runs. |
+| `make down` | Stop Compose services while preserving the PostgreSQL volume. |
+| `make reset` | Destructively remove Compose volumes and `.data/` after confirmation; preserves `.env`. |
+
+For detailed command ownership and side effects, see `docs/make-commands.md`.
+
+## 9. Recommended verification workflows
+
+Frontend-only change:
+
+```bash
+cd frontend
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run test:e2e
+cd ..
+make build
+```
+
+Backend or database change:
+
+```bash
+make dev
+make migrate
+make test
+make test-int
+make build
+```
+
+Before review:
+
+```bash
+make dev
+make check
+```
+
+For cross-service behavior, additionally run:
+
+```bash
+make test-e2e
+```
+
+## 10. Troubleshooting
+
+| Symptom | Likely cause | Resolution |
 |---|---|---|
-| `make build` | `go build ./...` | Go |
-| `make fmt` | gofmt + ruff format | uv |
-| `make lint` | `go vet`, static gates (forbidden APIs, raw `SET status`, `SELECT *`, wording), ruff (`S` rules), pyright strict | uv, network on first pyright run |
-| `make test` | Go unit tests with `-race` + Python pytest | gcc |
-| `make test-int` | Integration tests (real Postgres, tag `integration`): grants, migrations up/down/up, claim race, fencing, HEAD race, API flows, canary secret | `.env`, Postgres running |
-| `make test-grants` | Grants + migration tests only | same |
-| `make fuzz-smoke` | Adversarial/abuse subset | — |
-| `make check` | supply-chain pins, format check, lint, unit + integration tests, build | all |
-| `make demo` / `make test-e2e` | Phase 0 demo / all phase exit demos (§7) | all + `curl`, `python3` |
+| `docker compose` is unknown | Compose v2 plugin is missing | Install Docker Compose v2; the Makefile intentionally uses `docker compose`. |
+| Cannot connect to Docker daemon | Docker Desktop/Engine is stopped or WSL integration is disabled | Start the daemon and enable the current WSL distribution. |
+| `POSTGRES_IMAGE must be pinned` | A tag-only or placeholder image was supplied | Export an official `tag@sha256:<digest>` reference, then rerun `make init`. |
+| Integration tests cannot connect as superuser | PostgreSQL is not running or `.env` does not match its volume | Run `make dev`; if roles are missing, run `make setup`. |
+| Password authentication fails after replacing `.env` | The database volume still contains roles using the old secrets | In disposable development only, use `make reset`, then `make init`. |
+| Port 5432, 8080, or 5173 is busy | Another database, control plane, or Vite process is running | Inspect listeners with `ss -ltnp`; stop the specific conflicting process. |
+| Vite loads but API calls fail | The control plane is not running on port 8080 | Start `make serve` and confirm `/readyz`. |
+| Embedded UI is stale | The binary was built before the latest Vite build | Run `make build`, then restart `make serve`. |
+| Jobs remain queued | No eligible worker is running | Start `make worker-host` and verify its protected configuration with `make doctor`. |
+| `429 admission_rejected` | Another queued/running job occupies the dev limit | Diagnose the existing job; use `make demo-clean` only for abandoned demo state. |
+| `go test -race` requires cgo/GCC | A C compiler is missing | Install the platform build-essential/compiler package. |
+| `npm run test:e2e` cannot launch a browser | Playwright browser binaries are absent | Install the required Playwright browser for the development machine, then rerun the test. |
 
-Targeted runs:
-```
-go test -race -count=1 -run TestFence ./control-plane/internal/store     # unit scope
-scripts/test_int.sh -run 'TestClaimRace|TestFence'                       # integration scope
-(cd worker-runtime && uv run pytest -x -q tests/test_checkpoint.py)
-```
-Integration tests create throwaway databases using the Postgres superuser URL derived inside `scripts/test_int.sh`; nothing is printed.
-
----
-
-## 6. Run the system manually
-
-Use three terminals, all at the repo root.
-
-**Terminal A — server**
-```
-set -a; . ./.env; set +a
-go run ./control-plane/cmd/server bootstrap-admin    # once; exit code 3 = an admin already exists (fine)
-go run ./control-plane/cmd/server serve              # listens on 127.0.0.1:8080
-```
-(`make bootstrap-admin` does the first command.) Check: `curl -s localhost:8080/readyz` → `{"status":"ready"}`.
-
-**Terminal B — API calls** (this is the same flow as `scripts/demo.sh`)
-```
-set -a; . ./.env; set +a; API=http://127.0.0.1:8080
-j() { python3 -c "import sys,json; print(json.load(sys.stdin)['$1'])"; }
-
-# 1. Admin login
-ADMIN=$(curl -s $API/v1/auth/login -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$LETHE_BOOTSTRAP_ADMIN_EMAIL\",\"password\":\"$LETHE_BOOTSTRAP_ADMIN_PASSWORD\"}" | j token)
-
-# 2. Operator user (password 12–128 chars)
-curl -s $API/v1/users -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"email":"op@lethe.local","password":"change-me-long-enough-1","role":"operator"}'
-OP=$(curl -s $API/v1/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"op@lethe.local","password":"change-me-long-enough-1"}' | j token)
-
-# 3. Worker (token shown ONCE) → .env.worker with 0600
-umask 077
-R=$(curl -s $API/v1/workers -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"name":"local-1","backend_type":"local"}')
-echo "LETHE_WORKER_TOKEN=$(echo "$R" | j token)" > .env.worker; WID=$(echo "$R" | j id)
-```
-**Terminal C — worker**
-```
-make worker-host     # loads .env.worker, http://127.0.0.1:8080, LETHE_INSECURE_LOCAL=1, artifacts in .data/artifacts
-```
-Back in B — synthetic data, project → dataset → upload → model → train:
-```
-uv run --project worker-runtime python - /tmp/data.safetensors <<'PY'
-import sys, numpy as np
-from safetensors.numpy import save_file
-r = np.random.default_rng(7)
-x = np.vstack([r.normal(-2,1,(100,4)), r.normal(2,1,(100,4))]).astype(np.float32)
-save_file({"X": x, "y": np.array([0]*100+[1]*100, dtype=np.int64)}, sys.argv[1])
-PY
-H=(-H "Authorization: Bearer $OP")
-PROJ=$(curl -s $API/v1/projects "${H[@]}" -H 'Content-Type: application/json' -d '{"name":"demo"}' | j id)
-DS=$(curl -s $API/v1/datasets "${H[@]}" -H 'Content-Type: application/json' -d "{\"project_id\":\"$PROJ\",\"name\":\"toy\"}" | j id)
-DSV=$(curl -s $API/v1/datasets/$DS/versions "${H[@]}" -H 'Content-Type: application/octet-stream' --data-binary @/tmp/data.safetensors | j id)
-sha256sum /tmp/data.safetensors        # must equal the "checksum" returned for the version
-MODEL=$(curl -s $API/v1/models "${H[@]}" -H 'Content-Type: application/json' -d "{\"project_id\":\"$PROJ\",\"name\":\"clf\"}" | j id)
-JOB=$(curl -s $API/v1/experiments "${H[@]}" -H 'Content-Type: application/json' \
-  -d "{\"project_id\":\"$PROJ\",\"model_id\":\"$MODEL\",\"dataset_version_id\":\"$DSV\"}" | j job_id)
-watch -n1 "curl -s $API/v1/jobs/$JOB -H 'Authorization: Bearer $OP'"     # queued → running → succeeded
-curl -s $API/v1/models/$MODEL/versions "${H[@]}"                           # one 'ready' version + sha256 checksum
-curl -s "$API/v1/audit-logs?limit=50" "${H[@]}"
-```
-Other operations: `POST /v1/jobs/{id}/cancel` (operator), `POST /v1/workers/{id}/rotate` and `/revoke` (admin; body `{}`).
-Expected rejections to try: no token → 401; operator on `/v1/users` → 403; user JWT on `/v1/worker/claim` → 401; worker token on `/v1/projects` → 401; second experiment while one is active (limit 1) → 429; revoked/rotated worker token → 401 immediately.
-
----
-
-## 7. Phase 0 exit demo
-
-```
-make demo
-```
-Starts its own server (port `18080`, temp artifact dir), runs migrations, bootstraps admin, creates users/worker, uploads synthetic data, trains with a **real worker process**, and asserts: states `queued→running→succeeded`, checksum match, `train_accuracy > 0.9`, no storage URIs/job payloads in any response, 429 at the admission limit, token rejections, rotation, revocation, complete audit trail, no secrets in logs. Success ends with `PHASE 0 DEMO PASSED`; any failure prints `DEMO FAIL: …`.
-Stop the manual server (Terminal A) is **not** required — the demo uses a different port — but DB state is shared, so a manual worker named `demo-worker` collision is the only thing to avoid.
-
----
-
-## 8. Configuration reference
-
-| Variable | Required | Notes |
-|---|---|---|
-| `DATABASE_URL` | yes | `lethe_app` DSN (server) |
-| `MIGRATOR_DATABASE_URL` | for `migrate` | `lethe_migrator` DSN |
-| `JWT_SIGNING_KEY` | yes | ≥32 bytes, non-placeholder; weak ⇒ refuses boot |
-| `LETHE_JWT_AUDIENCE` | yes | e.g. `lethe-dev` |
-| `LETHE_BOOTSTRAP_ADMIN_EMAIL/PASSWORD` | for `bootstrap-admin` | refused if an admin exists |
-| `LETHE_LISTEN_ADDR` | no | default `127.0.0.1:8080` |
-| `LETHE_ADMISSION_LIMIT` | no | queued+running per backend (dev = 1) |
-| `LETHE_ARTIFACT_DIR` | no | default `.data/artifacts` (relative!) |
-| `LETHE_MAX_UPLOAD_BYTES`, `LETHE_JWT_MAX_LIFETIME`, `LETHE_JWT_ISSUER` | no | limits/claims |
-| Worker: `LETHE_WORKER_TOKEN`, `LETHE_API_URL`, `LETHE_INSECURE_LOCAL=1`, `LETHE_WORKDIR`, `LETHE_ARTIFACT_DIR` | token+URL | http only on loopback with the flag |
-
-Secrets live only in `.env` / `.env.worker` (both `0600`, gitignored). Rotating: JWT key (invalidates sessions) → edit `.env`, restart server; worker token → `/rotate`; DB passwords → see `deploy/README.md`.
-
----
-
-## 9. Troubleshooting (probable errors)
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `make: command not found` / `go: command not found` | tools missing / PATH not reloaded | §1; `source ~/.bashrc` |
-| `$'\r': command not found`, `bad interpreter` | CRLF line endings | `dos2unix scripts/*.sh`; keep repo in `~/` |
-| `Permission denied` on scripts | exec bit lost | `chmod +x scripts/*.sh` |
-| `POSTGRES_IMAGE must be pinned by sha256 digest` | tag-only image | §3 digest step |
-| `docker: command not found` / `Cannot connect to the Docker daemon` | WSL integration off / daemon stopped | enable Docker Desktop WSL integration, or `sudo service docker start` |
-| `docker compose` unknown command | Compose v1 or plugin missing | install `docker-compose-v2` / update Docker Desktop |
-| `variable is not set` / `required` from compose | `.env` missing or run outside repo root | `make setup`; run from root |
-| `.env exists; refusing to overwrite` | by design | `make reset` or delete `.env` **and** the volume together (passwords must match the DB volume) |
-| `port is already allocated` :5432 | Windows Postgres or another container | stop it, or `ss -ltnp \| grep 5432`; WSL forwards localhost to Windows |
-| `password authentication failed for user "lethe_app"` | `.env` regenerated but `pgdata` volume kept old roles | `make reset && make setup` |
-| `permission denied for schema public` on migrate | roles not created (setup interrupted) | `make reset && make setup` |
-| `migrate.failed` with dirty state | a failed partial migration | `make reset` in dev (never edit applied migrations) |
-| `boot.refused invalid_config` | weak/missing secret, bad audience, load not exported | `set -a; . ./.env; set +a`; `make check-config` (reports variable *names*, not values) |
-| `go test -race`: `requires cgo` / `gcc not found` | no compiler | `sudo apt install build-essential` |
-| `go: updates to go.mod needed` / missing `go.sum` entry | `go mod tidy` not run | `go mod tidy` (online) |
-| `toolchain not available` | `go` directive newer than any release | set the `go` line to your installed version |
-| `uv sync --frozen` fails: lockfile out of date | pyproject changed or no lock | `uv lock` then `uv sync --frozen` |
-| pyright can't start / tries to download Node | first run offline | run once online; or `uv run pyright` after `uv sync` |
-| `make test-int`: connection refused | Postgres down | `make dev` |
-| Integration test fails on `lethe_app` grants | migrations not applied or run as wrong role | `make migrate` |
-| Login → `429` | throttle backoff or 20/min per-IP limit | wait a minute; backoff decays; don't hammer |
-| Login → `401 invalid_credentials` after changing `.env` | admin was created with the old password | bootstrap only runs if no admin exists; `make reset` in dev |
-| `bootstrap-admin` exit 3 | admin already exists | expected |
-| User create → `400` | password outside 12–128 or bad role | fix input |
-| `401` on `/v1/projects` with a worker token (and reverse) | chains are separate by design (SEC-AUTH-07) | use the right credential |
-| `400` on JSON calls | unknown field, trailing data, wrong `Content-Type`, oversize | send exactly the documented fields with `application/json` |
-| Upload → `413` / `400` | over `LETHE_MAX_UPLOAD_BYTES` or not `application/octet-stream` | raise limit / fix header |
-| Job stays `queued` | no worker, wrong `backend_type`, worker token revoked/rotated | start `make worker-host`; worker `backend_type` must be `local` |
-| Job stays `running` after you killed the worker | stale sweep is Phase 1; worker also holds its claim | cancel via `/v1/jobs/{id}/cancel`, create a new worker; (retry/resume lands in Phase 1) |
-| Experiment → `429` | admission limit 1 reached | wait for the job or cancel it |
-| Worker: `https required` | URL not https | `LETHE_INSECURE_LOCAL=1` with a loopback URL only |
-| Worker 401 right after start | token not exported / `.env.worker` stale | recreate worker or `/rotate`, rewrite `.env.worker` |
-| Worker `artifact_corrupt` / file not found | server and worker artifact dirs differ | run both from the repo root (relative `.data/artifacts`) or set the same absolute `LETHE_ARTIFACT_DIR` |
-| `permission` errors in `.data/` | created as another user/`sudo` | `rm -rf .data` and re-run as your user |
-| Demo: `address already in use` | `LETHE_DEMO_PORT` (18080) busy | `LETHE_DEMO_PORT=18081 make demo` |
-| Demo hangs at readiness | server failed to boot | read `server.log` path printed on fail; usually config or DB down |
-| Slow builds/tests, flaky file modes | repo under `/mnt/c` | move to `~/` |
-| WSL clock drift → JWT "not yet valid"/expired | WSL time skew after sleep | `sudo hwclock -s` or `wsl --shutdown` and restart |
-| Out of memory in WSL | default WSL limit | `%UserProfile%\.wslconfig` → `[wsl2] memory=4GB`, then `wsl --shutdown` |
-
----
-
-## 10. Clean up
-
-```
-make down        # stop Postgres, keep data
-make reset       # stop and drop DB volume + .data/ (asks first)
-rm -f .env.worker
-```
-
-## 11. Known Phase 0 limits (by design)
-No stale-job sweep / retry-resume / max-runtime kill (Phase 1); no repair, forget, approval or model promotion (Phase 2); no frontend; HTTP on loopback only (`--insecure-local`); `.env` handling is yours — never commit it.
+`make reset` deletes persistent development database volumes and `.data/`. Use it only when that data is intentionally
+disposable; it is not a general cache-cleaning command.

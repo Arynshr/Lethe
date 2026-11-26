@@ -111,9 +111,19 @@ def test_checkpoint_for_a_different_job_is_rejected() -> None:
     with pytest.raises(_Stop):
         Sisa().execute(_spec(data), first)
     with pytest.raises(StrategyInputError):
-        Sisa().execute(_spec(data, shards=3), FakeCtx(data, resume=save({"coef": np.zeros((9, 1, 4), np.float32),
-                                                                         "intercept": np.zeros((9, 1), np.float32),
-                                                                         "classes": np.array([0, 1], np.int64)})))
+        Sisa().execute(
+            _spec(data, shards=3),
+            FakeCtx(
+                data,
+                resume=save(
+                    {
+                        "coef": np.zeros((9, 1, 4), np.float32),
+                        "intercept": np.zeros((9, 1), np.float32),
+                        "classes": np.array([0, 1], np.int64),
+                    }
+                ),
+            ),
+        )
 
 
 def test_unlearn_retrains_only_affected_shards_and_matches_fresh_retrain() -> None:
@@ -121,12 +131,14 @@ def test_unlearn_retrains_only_affected_shards_and_matches_fresh_retrain() -> No
     k, seed = 4, 3
     classes = np.unique(y)
     shards = shard_indices(len(x), k, seed)
-    cs, bs = zip(*[fit_shard(x, y, s, seed=seed + i, max_iter=100, classes=classes) for i, s in enumerate(shards)],
-                 strict=True)
+    cs, bs = zip(
+        *[fit_shard(x, y, s, seed=seed + i, max_iter=100, classes=classes) for i, s in enumerate(shards)], strict=True
+    )
     mask = np.zeros(len(x), dtype=bool)
     mask[shards[1][:5]] = True
-    nc, nb, affected = unlearn(x, y, mask, k=k, seed=seed, max_iter=100, coefs=list(cs), intercepts=list(bs),
-                               classes=classes)
+    nc, nb, affected = unlearn(
+        x, y, mask, k=k, seed=seed, max_iter=100, coefs=list(cs), intercepts=list(bs), classes=classes
+    )
     assert affected == [1]
     for i in (0, 2, 3):
         assert np.array_equal(nc[i], cs[i]) and np.array_equal(nb[i], bs[i])  # untouched shards are bit-identical
@@ -143,8 +155,9 @@ def test_forget_accuracy_drops_while_retain_accuracy_stays_high() -> None:
     y = r.integers(0, 2, n).astype(np.int64)
     classes = np.unique(y)
     shards = shard_indices(n, k, seed)
-    cs, bs = zip(*[fit_shard(x, y, s, seed=seed + i, max_iter=500, classes=classes) for i, s in enumerate(shards)],
-                 strict=True)
+    cs, bs = zip(
+        *[fit_shard(x, y, s, seed=seed + i, max_iter=500, classes=classes) for i, s in enumerate(shards)], strict=True
+    )
     forget = shards[0][:20]
     mask = np.zeros(n, dtype=bool)
     mask[forget] = True
@@ -171,8 +184,23 @@ def test_dataset_parser_rejects_wrong_shapes() -> None:
 
 def test_manifest_matches_the_server_contract() -> None:
     m = Sisa().describe()
-    assert set(m) == {"name", "version", "api_version", "min_hardware", "exact_unlearning", "supported_metrics",
-                      "max_state_bytes", "max_runtime_ms", "job_spec_schema"}
+    assert set(m) == {
+        "name",
+        "version",
+        "api_version",
+        "min_hardware",
+        "exact_unlearning",
+        "supported_metrics",
+        "max_state_bytes",
+        "max_runtime_ms",
+        "job_spec_schema",
+        "manifest_schema_version",
+        "compatible_templates",
+        "compatible_training_modes",
+        "max_parameter_count",
+        "parameter_schema",
+    }
+    assert m["manifest_schema_version"] == "v2" and m["compatible_training_modes"] == ["sisa"]
     assert m["exact_unlearning"] is True and m["min_hardware"] == "cpu"
     assert load(save({"a": np.zeros(1, np.float32)}))  # safetensors available in this env
 
@@ -190,8 +218,11 @@ def _unlearn_fixture(forget: list[int]) -> tuple[bytes, FakeCtx, dict[str, objec
         forgotten=len(forget),
         exclusion_json=lambda: json.dumps({"version": 1, "ids": [str(i) for i in sorted(forget)]}).encode(),
     )
-    spec = {"kind": "unlearn", "dataset": {"key": "datasets/x", "checksum": hashlib.sha256(data).hexdigest()},
-            "base_model": {"key": "models/base", "checksum": hashlib.sha256(base).hexdigest()}}
+    spec = {
+        "kind": "unlearn",
+        "dataset": {"key": "datasets/x", "checksum": hashlib.sha256(data).hexdigest()},
+        "base_model": {"key": "models/base", "checksum": hashlib.sha256(base).hexdigest()},
+    }
     return data, ctx, spec, base
 
 
@@ -239,6 +270,40 @@ def test_repair_unlearn_second_round_only_touches_new_shards() -> None:
     assert out["metrics"]["affected_shards"] == 1.0
 
 
+def test_mlp_sisa_train_and_unlearn_preserve_unaffected_shards() -> None:
+    data = _dataset_bytes()
+    train_ctx = FakeCtx(data)
+    spec = {
+        **_spec(data),
+        "template": {"name": "mlp_small", "version": "1"},
+        "parameters": {"epochs": 3, "batch_size": 32, "learning_rate": 0.03, "l2": 0.0001, "hidden_units": 8},
+    }
+    Sisa().execute(spec, train_ctx)
+    assert train_ctx.output is not None
+    old = load(train_ctx.output)
+    assert old["w1"].shape == (4, 4, 8)
+    ctx = FakeCtx(data)
+    ctx.models["models/base"] = train_ctx.output
+    ctx.classification = SimpleNamespace(
+        forgotten_pos=np.array([3], dtype=np.int64), forgotten=1, exclusion_json=lambda: b"{}"
+    )
+    out = Sisa().execute(
+        {
+            "kind": "unlearn",
+            "dataset": {"key": "datasets/x", "checksum": hashlib.sha256(data).hexdigest()},
+            "base_model": {"key": "models/base", "checksum": hashlib.sha256(train_ctx.output).hexdigest()},
+        },
+        ctx,
+    )
+    assert out["path_taken"] == "sisa_unlearn"
+    new = load(ctx.outputs["model"])
+    from lethe_sisa.strategy import shard_of
+
+    affected = int(shard_of(120, 4, 3)[3])
+    for shard in range(4):
+        assert np.array_equal(old["w1"][shard], new["w1"][shard]) == (shard != affected)
+
+
 def test_repair_unlearn_rejects_models_without_metadata() -> None:
     data = _dataset_bytes()
     x, y = _blobs()
@@ -247,8 +312,11 @@ def test_repair_unlearn_rejects_models_without_metadata() -> None:
     ctx = FakeCtx(data)
     ctx.models["models/base"] = bare
     ctx.classification = SimpleNamespace(forgotten_pos=np.array([1]), forgotten=1, exclusion_json=lambda: b"{}")
-    spec = {"kind": "unlearn", "dataset": {"key": "d", "checksum": hashlib.sha256(data).hexdigest()},
-            "base_model": {"key": "models/base", "checksum": hashlib.sha256(bare).hexdigest()}}
+    spec = {
+        "kind": "unlearn",
+        "dataset": {"key": "d", "checksum": hashlib.sha256(data).hexdigest()},
+        "base_model": {"key": "models/base", "checksum": hashlib.sha256(bare).hexdigest()},
+    }
     with pytest.raises(StrategyInputError):
         Sisa().execute(spec, ctx)
 

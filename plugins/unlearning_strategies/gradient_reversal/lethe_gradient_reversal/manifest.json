@@ -1,40 +1,34 @@
 {
   "name": "gradient_reversal",
-  "version": "0.1.0",
+  "version": "1.0.1",
   "api_version": "v1",
+  "manifest_schema_version": "v2",
   "min_hardware": "cpu",
   "exact_unlearning": false,
-  "supported_metrics": [],
+  "supported_metrics": ["strategy_steps", "forget_loss", "retain_loss"],
+  "compatible_templates": ["logreg_softmax@1", "mlp_small@1"],
+  "compatible_training_modes": ["standard"],
+  "max_parameter_count": 20000,
+  "parameter_schema": {
+    "steps": {"type": "integer", "minimum": 1, "maximum": 200, "default": 25},
+    "learning_rate": {"type": "number", "minimum": 0.000001, "maximum": 0.1, "default": 0.01},
+    "gradient_clip": {"type": "number", "minimum": 0.000001, "maximum": 10, "default": 1},
+    "retain_loss_cap": {"type": "number", "minimum": 0, "maximum": 10, "default": 0.5}
+  },
   "max_state_bytes": 16777216,
   "max_runtime_ms": 3600000,
   "job_spec_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "kind",
-      "strategy"
-    ],
+    "required": ["kind", "strategy", "dataset", "base_model", "id_list", "candidate_dataset", "slots", "checkpoint_prefix"],
     "properties": {
-      "kind": {
-        "const": "unlearn"
-      },
+      "kind": {"const": "unlearn"},
       "strategy": {
         "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "name",
-          "version"
-        ],
-        "properties": {
-          "name": {
-            "const": "gradient_reversal"
-          },
-          "version": {
-            "const": "0.1.0"
-          }
-        }
-      }
+        "required": ["name", "version"],
+        "properties": {"name": {"const": "gradient_reversal"}, "version": {"const": "1.0.1"}}
+      },
+      "strategy_params": {"type": "object"}
     }
   }
 }

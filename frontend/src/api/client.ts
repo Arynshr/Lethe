@@ -47,3 +47,19 @@ export async function request<T>(method: string, path: string, opts: Opts = {}):
   }
   return data as T;
 }
+
+export async function upload<T>(path: string, body: File, parent?: string): Promise<T> {
+  const s = getSession();
+  const headers: Record<string, string> = { Accept: "application/json", "Content-Type": "application/octet-stream" };
+  if (s) headers.Authorization = `Bearer ${s.token}`;
+  const target = parent ? `${path}?parent_version_id=${encodeURIComponent(parent)}` : path;
+  let res: Response;
+  try { res = await fetch(target, { method: "POST", headers, body, credentials: "omit", redirect: "error" }); }
+  catch { throw new ApiError("network_error", "Cannot reach the control plane"); }
+  const data = await res.json().catch(() => null) as { code?: string; message?: string; request_id?: string } | null;
+  if (!res.ok) {
+    if (res.status === 401) clearSession();
+    throw new ApiError(data?.code ?? "error", data?.message ?? `Request failed (${res.status})`, data?.request_id, res.status);
+  }
+  return data as T;
+}

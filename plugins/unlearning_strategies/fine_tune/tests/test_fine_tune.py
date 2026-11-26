@@ -8,8 +8,8 @@ from lethe_fine_tune.strategy import FineTune, StrategyNotImplementedError
 
 def test_manifest_is_valid_and_hardware_declared() -> None:
     m = FineTune().describe()
-    assert m["name"] == "fine_tune" and m["version"] == "0.1.0" and m["api_version"] == "v1"
-    assert m["min_hardware"] == "cpu"
+    assert m["name"] == "fine_tune" and m["version"] == "0.1.1" and m["api_version"] == "v1"
+    assert m["min_hardware"] == "gpu"
     assert m["exact_unlearning"] is False  # stubs never claim exactness
     assert m["job_spec_schema"]["type"] == "object"
 

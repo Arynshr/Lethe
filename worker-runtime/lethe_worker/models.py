@@ -52,6 +52,33 @@ class TrainSpec(_Wire):
     params: TrainParams
 
 
+class TemplateRef(_Wire):
+    name: Literal["logreg_softmax", "mlp_small"]
+    version: Literal["1"]
+
+
+class TemplateParams(_Wire):
+    epochs: Annotated[int, Field(ge=1, le=50)]
+    batch_size: Annotated[int, Field(ge=1, le=512)]
+    learning_rate: Annotated[float, Field(ge=0.000001, le=1.0)]
+    l2: Annotated[float, Field(ge=0.0, le=1.0)]
+    seed: int
+    hidden_units: Annotated[int, Field(ge=1, le=64)] | None = None
+    shards: Annotated[int, Field(ge=2, le=8)] | None = None
+
+
+class TrainSpecV2(_Wire):
+    kind: Literal["train"]
+    model_id: UUID
+    dataset_version_id: UUID
+    dataset: DatasetRef
+    template: TemplateRef
+    training_mode: Literal["standard", "sisa"]
+    parameters: TemplateParams
+    slots: Annotated[list[Slot], Field(min_length=1, max_length=16)]
+    checkpoint_prefix: str
+
+
 class Checkpoint(_Wire):
     uri: str
     checksum: Sha256
@@ -93,6 +120,9 @@ class StrategySpec(_Wire):
     slots: Annotated[list[Slot], Field(min_length=1, max_length=16)]
     checkpoint_prefix: str
     params: StrategyParams
+    template: TemplateRef | None = None
+    training_mode: Literal["sisa"] | None = None
+    parameters: TemplateParams | None = None
 
 
 class CandidateDataset(_Wire):
@@ -114,6 +144,7 @@ class UnlearnSpec(_Wire):
     candidate_dataset: CandidateDataset
     slots: Annotated[list[Slot], Field(max_length=16)]
     checkpoint_prefix: str
+    strategy_params: dict[str, int | float | str] = Field(default_factory=dict)
 
 
 class EvaluateSpec(_Wire):
@@ -131,3 +162,59 @@ class EvaluateSpec(_Wire):
     slots: Annotated[list[Slot], Field(max_length=0)]
     checkpoint_prefix: str
     seed: int
+
+
+class EvaluationProfile(_Wire):
+    id: Literal["default"]
+    version: Literal["1"]
+    min_forget_n: Annotated[int, Field(ge=1, le=10_000)]
+    bootstrap_b: Annotated[int, Field(ge=1, le=2_000)]
+    confidence: Annotated[float, Field(gt=0.0, lt=1.0)]
+    retain_sample: Annotated[int, Field(ge=1, le=5_000)]
+    loss_margin: Annotated[float, Field(ge=0.0)]
+    mia_margin: Annotated[float, Field(ge=0.0, le=0.5)]
+    asr_floor: Annotated[float, Field(ge=0.0, le=1.0)]
+    retain_drop_max: Annotated[float, Field(ge=0.0, le=1.0)]
+
+
+class BackdoorProbe(_Wire):
+    feature_indices: Annotated[list[Annotated[int, Field(ge=0, lt=128)]], Field(min_length=1, max_length=16)]
+    values: Annotated[list[float], Field(min_length=1, max_length=16)]
+    target_class: Annotated[int, Field(ge=0, lt=20)]
+
+
+class EvaluateSpecV2(_Wire):
+    kind: Literal["evaluate"]
+    evaluation_kind: Literal["dataset_validation", "baseline", "influence_precheck", "candidate"]
+    repair_id: UUID | None = None
+    model_id: UUID | None = None
+    model_version_id: UUID | None = None
+    dataset_version_id: UUID
+    dataset: DatasetRef
+    base_model: ArtifactRef | None = None
+    candidate_model: ArtifactRef | None = None
+    candidate_exclusion: ArtifactRef | None = None
+    id_list: ArtifactRef | None = None
+    profile: EvaluationProfile | None = None
+    backdoor_probe: BackdoorProbe | None = None
+    template: TemplateRef | None = None
+    training_mode: Literal["standard", "sisa"] | None = None
+    parameters: TemplateParams | None = None
+    seed: int
+    slots: Annotated[list[Slot], Field(max_length=0)]
+    checkpoint_prefix: str
+
+
+class DriftSpec(_Wire):
+    """`drift_check.v1`: KS of the head-dataset reference against an uploaded batch; metrics only, no output slots."""
+
+    kind: Literal["drift_check"]
+    project_id: UUID
+    model_id: UUID
+    base_model_version_id: UUID
+    dataset_version_id: UUID
+    dataset: DatasetRef
+    batch: ArtifactRef
+    alpha: Annotated[float, Field(gt=0.0, lt=1.0)]
+    slots: Annotated[list[Slot], Field(max_length=0)]
+    checkpoint_prefix: str

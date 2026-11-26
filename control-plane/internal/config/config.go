@@ -21,6 +21,13 @@ const (
 	defaultJWTLifetime = 8 * time.Hour
 )
 
+// Drift significance bounds (mirrored by policy.DriftAlphaMin/Max; config is a leaf and imports nothing internal).
+const (
+	DefaultDriftAlpha = 0.01
+	MinDriftAlpha     = 1e-6
+	MaxDriftAlpha     = 0.1
+)
+
 var placeholders = []string{"changeme", "secret", "replace_me", "password", "example"}
 
 // Config is the typed, validated configuration. Never log or marshal it whole (SEC-SEC-04).
@@ -36,8 +43,19 @@ type Config struct {
 	TrustedProxies []string // TRUSTED_PROXIES (SEC-API-11)
 	MaxUploadBytes int64
 	MaxRuntimeMs   map[string]int
+	DriftAlpha     float64       // default KS significance level; a per-upload override stays within [MinDriftAlpha, MaxDriftAlpha]
+	MetricsAddr    string        // optional loopback-only metrics listener; empty = disabled (SEC-FS-03)
 	StaleAfter     time.Duration // no receipt for this long ⇒ stale (90 s, lethe.md §9.8)
 	SweepInterval  time.Duration // scheduler tick (15 s)
+	Evaluation     EvaluationProfile
+}
+
+// EvaluationProfile is non-secret, frozen into each evaluation job at creation (R-STAT).
+type EvaluationProfile struct {
+	ID, Version                          string
+	MinForgetN, BootstrapB, RetainSample int
+	Confidence, LossMargin, MIAMargin    float64
+	ASRFloor, RetainDropMax              float64
 }
 
 // Env reads one variable; entry points pass it to loaders so os.Getenv stays inside config.
@@ -61,12 +79,30 @@ func Load(getenv func(string) string) (Config, error) {
 		StaleAfter:     90 * time.Second,
 		SweepInterval:  15 * time.Second,
 		MaxRuntimeMs:   map[string]int{"train": 600000, "unlearn": 3600000, "evaluate": 600000, "drift_check": 600000},
+		Evaluation: EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000,
+			RetainSample: 5000, Confidence: .95, LossMargin: .02, MIAMargin: .02, ASRFloor: .10, RetainDropMax: .02},
 	}
 	if v := getenv("TRUSTED_PROXIES"); v != "" {
 		for _, p := range strings.Split(v, ",") {
 			if p = strings.TrimSpace(p); p != "" {
 				c.TrustedProxies = append(c.TrustedProxies, p)
 			}
+		}
+	}
+	c.DriftAlpha = DefaultDriftAlpha
+	if v := getenv("LETHE_DRIFT_ALPHA"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || !(f >= MinDriftAlpha && f <= MaxDriftAlpha) { // also rejects NaN
+			errs = append(errs, errors.New("LETHE_DRIFT_ALPHA must be 0.000001..0.1"))
+		} else {
+			c.DriftAlpha = f
+		}
+	}
+	if v := getenv("LETHE_METRICS_ADDR"); v != "" {
+		if !IsLoopbackAddr(v) {
+			errs = append(errs, errors.New("LETHE_METRICS_ADDR must be a loopback host:port"))
+		} else {
+			c.MetricsAddr = v
 		}
 	}
 	if v := getenv("LETHE_ADMISSION_LIMIT"); v != "" {
@@ -217,5 +253,6 @@ func (c Config) Safe() map[string]string {
 		"listen_addr": c.ListenAddr, "jwt_issuer": c.JWTIssuer, "jwt_audience": c.JWTAudience,
 		"jwt_max_lifetime": c.JWTMaxLifetime.String(), "database": host,
 		"admission_limit": strconv.Itoa(c.AdmissionLimit),
+		"drift_alpha":     strconv.FormatFloat(c.DriftAlpha, 'g', -1, 64), "metrics_addr": c.MetricsAddr,
 	}
 }

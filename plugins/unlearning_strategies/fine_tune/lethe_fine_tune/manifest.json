@@ -1,8 +1,8 @@
 {
   "name": "fine_tune",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api_version": "v1",
-  "min_hardware": "cpu",
+  "min_hardware": "gpu",
   "exact_unlearning": false,
   "supported_metrics": [],
   "max_state_bytes": 16777216,
@@ -31,7 +31,7 @@
             "const": "fine_tune"
           },
           "version": {
-            "const": "0.1.0"
+              "const": "0.1.1"
           }
         }
       }

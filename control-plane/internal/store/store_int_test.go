@@ -92,6 +92,9 @@ func seedAll(t *testing.T, db *store.DB) seed {
 		if _, err := store.AppendDatasetVersion(ctx, q, ds, s.dsv, nil, "datasets/"+ds.String()+"/"+s.dsv.String()+"/data.safetensors", "00", 1); err != nil {
 			return err
 		}
+		if err := store.CompleteDatasetValidation(ctx, q, s.dsv, true, []byte(`{"row_count":1}`)); err != nil {
+			return err
+		}
 		return store.InsertModel(ctx, q, s.model, s.project, "m")
 	})
 	if err != nil {

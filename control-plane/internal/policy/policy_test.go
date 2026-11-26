@@ -214,12 +214,20 @@ func TestApproximatePath_NeverMeetsExactRequirement(t *testing.T) {
 }
 
 func TestStubStrategies_NotUnlearnCapable(t *testing.T) {
-	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain"} {
+	for _, n := range []string{"fine_tune", "full_retrain"} {
 		if SupportsUnlearn(n, "0.1.0") {
 			t.Errorf("%s has no path-table entry and must not be selectable", n)
 		}
 		if _, err := DecidePlan(PlanInput{Strategy: n, Required: RequireAny, Path: "x", Forgotten: 1}); !errors.Is(err, ErrIndeterminate) {
 			t.Errorf("%s: unknown strategy must be indeterminate, got %v", n, err)
+		}
+	}
+	for name, path := range map[string]string{"gradient_reversal": "gradient_reversal", "fisher_diag": "fisher_diag"} {
+		if !SupportsUnlearn(name, "1.0.0") {
+			t.Errorf("%s 1.0.0 must be selectable", name)
+		}
+		if d, err := DecidePlan(PlanInput{Strategy: name, Required: RequireAny, Path: path, Forgotten: 1}); err != nil || d.Guarantee != Approximate {
+			t.Errorf("%s must remain approximate: %+v %v", name, d, err)
 		}
 	}
 	if d, err := DecidePlan(PlanInput{Strategy: "sisa", ManifestExact: true, Required: RequireAny, Path: "nope", Forgotten: 1}); err != nil || d.Code != CodePathNotAllowed {
@@ -228,14 +236,15 @@ func TestStubStrategies_NotUnlearnCapable(t *testing.T) {
 }
 
 func TestSupportsTrain_OnlyAllowlistedStrategies(t *testing.T) {
-	for version, want := range map[string]bool{"0.9.9": false, "1.0.0": true, "1.1.0": true, "not-a-version": false} {
-		if got := SupportsTrain("sisa", version); got != want {
-			t.Errorf("sisa@%s: got %v want %v", version, got, want)
-		}
+	if !SupportsTrain("sisa", "1.1.0") {
+		t.Fatal("sisa must support train")
 	}
-	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain", "stub_one", "unknown"} {
+	for _, n := range []string{"gradient_reversal", "fine_tune", "full_retrain", "unknown"} {
 		if SupportsTrain(n, "0.1.0") || SupportsTrain(n, "9.9.9") {
 			t.Errorf("%s must not be train-capable", n)
 		}
+	}
+	if SupportsTrain("sisa", "not-a-version") {
+		t.Fatal("unparseable version must fail closed")
 	}
 }

@@ -4,16 +4,23 @@ version = "0.1.0"
 description = "Lethe compute-plane worker runtime"
 requires-python = ">=3.11"
 # Versions are pinned by `uv lock` (hashed uv.lock). Run it online and review the resolved versions.
-dependencies = ["pydantic", "numpy", "scikit-learn", "safetensors", "httpx", "lethe-sisa", "lethe-gradient-reversal", "lethe-fine-tune", "lethe-full-retrain"]
+dependencies = ["pydantic", "numpy", "pyarrow", "safetensors", "httpx", "lethe-sisa", "lethe-gradient-reversal", "lethe-fisher-diag", "lethe-fine-tune", "lethe-full-retrain"]
 
 [tool.uv.sources]
 lethe-sisa = { path = "../plugins/unlearning_strategies/sisa", editable = true }
 lethe-gradient-reversal = { path = "../plugins/unlearning_strategies/gradient_reversal", editable = true }
+lethe-fisher-diag = { path = "../plugins/unlearning_strategies/fisher_diag", editable = true }
 lethe-fine-tune = { path = "../plugins/unlearning_strategies/fine_tune", editable = true }
 lethe-full-retrain = { path = "../plugins/unlearning_strategies/full_retrain", editable = true }
 
 [dependency-groups]
-dev = ["pytest", "ruff", "pyright"]
+dev = [
+    "pytest",
+    "hypothesis",
+    "ruff",
+    "pyright",
+    "pyarrow-stubs>=20.0.0.20260819",
+]
 
 [tool.ruff]
 line-length = 120
@@ -32,6 +39,7 @@ venv = ".venv"
 pythonpath = ["."]
 testpaths = ["tests", "../plugins/unlearning_strategies/sisa/tests",
   "../plugins/unlearning_strategies/gradient_reversal/tests",
+  "../plugins/unlearning_strategies/fisher_diag/tests",
   "../plugins/unlearning_strategies/fine_tune/tests",
   "../plugins/unlearning_strategies/full_retrain/tests"]
 

@@ -19,3 +19,14 @@
 - **Credential scopes:** workers write only `models/` and `checkpoints/`; the exclusion list of a candidate therefore lives under `models/`. The API writes `datasets/`, `repairs/`.
 - **Backup gap (unchanged, documented):** forgetting is logical. Source data, backups and object versions are not purged.
 - **Strategy upgrade:** a new worker image registers `sisa` 1.1.0 disabled; an admin enables it. Models trained by 1.0.0 cannot be unlearned; retrain with 1.1.0 and promote.
+
+
+## Phase 3 additions
+- **Env (non-secret):** `LETHE_DRIFT_ALPHA` (default `0.01`, 1e-6..0.1); `LETHE_METRICS_ADDR` (loopback `host:port`,
+  default empty = disabled; needs `docs/security-exceptions/0001-metrics-listener.md` approved before enabling in any
+  shared environment).
+- **Credential scopes (SEC-ART-06):** workers now also need *read* on `drift/` (drift batch input); the API still only
+  writes `drift/`. Add a lifecycle rule on `drift/` like `repairs/` and `checkpoints/`: uploaded batches are sensitive and
+  orphans (job never completed) must expire.
+- **Hardware:** strategies with `min_hardware: gpu` (`full_retrain`) show as "External hardware required" in the UI and
+  are refused with `422` on a CPU-only pool.

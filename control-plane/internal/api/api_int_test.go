@@ -25,6 +25,7 @@ import (
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
 	"lethe/control-plane/internal/config"
+	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/registry"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
@@ -68,7 +69,7 @@ func newEnv(t *testing.T, admission int) *env {
 	}
 	enums, _ := contracts.Load()
 	log, logs := testkit.NewLogger()
-	sched := &scheduler.Pull{Limit: admission, MaxRuntime: map[string]int{"train": 600000}, SeenWithin: time.Minute}
+	sched := &scheduler.Pull{Limit: admission, MaxRuntime: map[string]int{"train": 600000, "evaluate": 600000}, SeenWithin: time.Minute}
 	agg := audit.NewAggregator(time.Minute, time.Now)
 	cfg := config.Config{MaxUploadBytes: 1 << 20, AdmissionLimit: admission}
 	d := api.Deps{Cfg: cfg, DB: db, Log: log, Contracts: enums, Now: time.Now, Agg: agg,
@@ -133,7 +134,7 @@ func (e *env) do(method, path, token string, body any, hdr ...string) (int, map[
 func (e *env) mustID(st int, m map[string]any, want int) string {
 	e.t.Helper()
 	if st != want {
-		e.t.Fatalf("status %d want %d: %v", st, want, m)
+		e.t.Fatalf("status %d want %d: %v logs=%s", st, want, m, e.logs.String())
 	}
 	id, _ := m["id"].(string)
 	return id
@@ -172,6 +173,22 @@ func (e *env) pipeline(tok string) (project, dataset, dsv, model string) {
 	var dv map[string]any
 	_ = json.Unmarshal(raw, &dv)
 	dsv = e.mustID(st, dv, 201)
+	dsvID := uuid.MustParse(dsv)
+	if err := e.db.Tx(context.Background(), func(q store.Q) error {
+		var job uuid.UUID
+		if err := q.QueryRow(context.Background(), `SELECT id FROM jobs WHERE job_spec->>'evaluation_kind'='dataset_validation'
+			AND job_spec->>'dataset_version_id'=$1`, dsv).Scan(&job); err != nil {
+			return err
+		}
+		if err := store.CompleteDatasetValidation(context.Background(), q, dsvID, true, []byte(`{"row_count":512}`)); err != nil {
+			return err
+		}
+		// The helper does not run a worker. End the synthetic validation job through a legal queue transition
+		// after applying the same aggregate validation result the worker completion hook would apply.
+		return store.Transition(context.Background(), q, job, queue.Queued, queue.Cancelled, nil, store.Patch{})
+	}); err != nil {
+		e.t.Fatal(err)
+	}
 	st, m, _ = e.do("POST", "/v1/models", tok, map[string]any{"project_id": project, "name": "m"})
 	model = e.mustID(st, m, 201)
 	return

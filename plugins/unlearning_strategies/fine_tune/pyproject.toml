@@ -1,6 +1,6 @@
 [project]
 name = "lethe-fine-tune"
-version = "0.1.0"
+version = "0.1.1"
 description = "fine-tune on retained data (stub)"
 requires-python = ">=3.11"
 dependencies = []

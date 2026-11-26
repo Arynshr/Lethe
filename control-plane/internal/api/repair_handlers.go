@@ -2,8 +2,10 @@ package api
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -18,14 +20,23 @@ import (
 
 func (a *app) createRepair(c *fiber.Ctx) error {
 	var in struct {
-		Type                string     `json:"type"`
-		ProjectID           uuid.UUID  `json:"project_id"`
-		ModelID             uuid.UUID  `json:"model_id"`
-		IDs                 []string   `json:"ids"`
-		RollbackToVersionID *uuid.UUID `json:"rollback_to_version_id"`
-		RequiredGuarantee   string     `json:"required_guarantee"`
-		Reason              string     `json:"reason"`
-		BackendType         string     `json:"backend_type"`
+		Type                  string         `json:"type"`
+		ProjectID             uuid.UUID      `json:"project_id"`
+		ModelID               uuid.UUID      `json:"model_id"`
+		IDs                   []string       `json:"ids"`
+		RollbackToVersionID   *uuid.UUID     `json:"rollback_to_version_id"`
+		RequiredGuarantee     string         `json:"required_guarantee"`
+		Reason                string         `json:"reason"`
+		BackendType           string         `json:"backend_type"`
+		JustificationCategory string         `json:"justification_category"`
+		StrategyID            *uuid.UUID     `json:"strategy_id"`
+		StrategyParams        map[string]any `json:"strategy_params"`
+		RetryOfRepairID       *uuid.UUID     `json:"retry_of_repair_id"`
+		BackdoorProbe         *struct {
+			FeatureIndices []int     `json:"feature_indices"`
+			Values         []float64 `json:"values"`
+			TargetClass    int       `json:"target_class"`
+		} `json:"backdoor_probe"`
 	}
 	raw, err := decodeStrict(c, repair.BodyCap, &in)
 	if err != nil {
@@ -46,8 +57,18 @@ func (a *app) createRepair(c *fiber.Ctx) error {
 		if in.RollbackToVersionID != nil {
 			return errBadRequest
 		}
+		var probe *repair.BackdoorProbe
+		if in.BackdoorProbe != nil {
+			for _, value := range in.BackdoorProbe.Values {
+				if math.IsNaN(value) || math.IsInf(value, 0) {
+					return errBadRequest
+				}
+			}
+			probe = &repair.BackdoorProbe{FeatureIndices: in.BackdoorProbe.FeatureIndices, Values: in.BackdoorProbe.Values, TargetClass: in.BackdoorProbe.TargetClass}
+		}
 		res, err := a.Repair.CreateForget(ctx, actor(c), repair.ForgetInput{ProjectID: in.ProjectID, ModelID: in.ModelID, IDs: in.IDs,
-			Required: in.RequiredGuarantee, Reason: in.Reason, Backend: in.BackendType}, key, h[:])
+			Required: in.RequiredGuarantee, Reason: in.Reason, Backend: in.BackendType, Justification: in.JustificationCategory,
+			BackdoorProbe: probe, StrategyPreference: in.StrategyID, StrategyParams: in.StrategyParams, RetryOf: in.RetryOfRepairID}, key, h[:])
 		if err != nil {
 			if errors.Is(err, scheduler.ErrAdmission) {
 				a.Log.Warn("admission.rejected", "request_id", rid(c))
@@ -80,6 +101,8 @@ func repairDTO(v repair.View) fiber.Map {
 		"infeasible_code": r.InfeasibleCode, "unknown_count": r.Unknown, "already_forgotten_count": r.AlreadyForgotten, "forgotten_count": r.Forgotten,
 		"candidate_dataset_version_id": r.CandidateDatasetID, "candidate_model_version_id": r.CandidateModelID,
 		"requested_by": r.RequestedBy, "approved_by": r.ApprovedBy, "created_at": ts(r.CreatedAt),
+		"justification_category": r.Justification, "precheck_outcome": r.PrecheckOutcome, "attempt_no": r.AttemptNo,
+		"retry_of_repair_id": r.RetryOf, "strategy_params": json.RawMessage(r.StrategyParams),
 		"approximate": r.Guarantee != nil && *r.Guarantee == string(policy.Approximate)} // drives the visible approval-screen badge (SEC-UI-08)
 	if r.ApprovedAt != nil {
 		d["approved_at"] = ts(*r.ApprovedAt)
@@ -114,6 +137,20 @@ func (a *app) getRepair(c *fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(repairDTO(v))
+}
+
+func (a *app) getRepairEvidence(c *fiber.Ctx) error {
+	id, err := pathID(c, "id")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	report, err := a.Repair.Evidence(ctx, actor(c), id)
+	if err != nil {
+		return err
+	}
+	return c.JSON(report)
 }
 
 func (a *app) listRepairs(c *fiber.Ctx) error {

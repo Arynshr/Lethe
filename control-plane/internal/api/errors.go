@@ -34,6 +34,8 @@ var messages = map[string]string{
 	"plan_denied": "plan denied", "policy_indeterminate": "policy could not decide; denied", "policy_denied": "denied by policy",
 	"no_eligible_strategy": "no enabled strategy can satisfy this request", "forgotten_id_reintroduced": "dataset has tombstones; append refused",
 	"artifact_corrupt": "artifact checksum mismatch", "max_runtime_exceeded": "max runtime exceeded",
+	"duplicate_attempt": "an identical repair attempt already exists", "attempt_budget_exhausted": "repair attempt budget exhausted",
+	"strategy_ineligible": "the selected strategy is not eligible for this model",
 }
 
 // classify maps any error to a stable code; it is the single place error text is decided (SEC-API-07).
@@ -56,6 +58,12 @@ func classify(err error) string {
 		return "base_moved"
 	case errors.Is(err, policy.ErrNoStrategy):
 		return "no_eligible_strategy"
+	case errors.Is(err, policy.ErrDuplicateAttempt):
+		return "duplicate_attempt"
+	case errors.Is(err, policy.ErrAttemptBudget):
+		return "attempt_budget_exhausted"
+	case errors.Is(err, policy.ErrStrategyIneligible):
+		return "strategy_ineligible"
 	case errors.Is(err, store.ErrTombstones):
 		return "forgotten_id_reintroduced"
 	case errors.Is(err, workerapi.ErrPlanDenied):

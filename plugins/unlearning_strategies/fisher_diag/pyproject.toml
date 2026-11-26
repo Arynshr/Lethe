@@ -1,0 +1,22 @@
+[project]
+name = "lethe-fisher-diag"
+version = "1.0.1"
+description = "bounded diagonal-Fisher forgetting"
+requires-python = ">=3.11"
+dependencies = ["lethe-unlearning-numpy"]
+
+[tool.uv.sources]
+lethe-unlearning-numpy = { path = "../common", editable = true }
+
+[project.entry-points."lethe.strategies"]
+fisher_diag = "lethe_fisher_diag.strategy:FisherDiag"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lethe_fisher_diag"]
+
+[tool.setuptools.package-data]
+lethe_fisher_diag = ["manifest.json"]

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,33 +21,57 @@ type Repair struct {
 	Unknown, AlreadyForgotten, Forgotten, Submitted                *int
 	ApprovedAt                                                     *time.Time
 	CreatedAt                                                      time.Time
+	Justification, PrecheckOutcome, AttemptKey                     *string
+	BackdoorProbe, StrategyParams                                  json.RawMessage
+	RetryOf                                                        *uuid.UUID
+	AttemptNo                                                      int
+
+	DriftEventID *uuid.UUID // set only for system-created drift repairs (insert-only; not part of repairCols)
 }
 
 const repairCols = `id, type, status, required_guarantee, project_id, target_model_id, base_model_version_id, requested_by,
 	base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id,
 	candidate_dataset_version_id, candidate_model_version_id, approved_by,
-	guarantee, path_taken, infeasible_code, reason, unknown_count, already_forgotten_count, forgotten_count, submitted_count, approved_at, created_at`
+	guarantee, path_taken, infeasible_code, reason, unknown_count, already_forgotten_count, forgotten_count, submitted_count, approved_at, created_at,
+	justification_category, backdoor_probe, strategy_params, retry_of_repair_id, attempt_no, attempt_key, precheck_outcome`
 
 func scanRepair(row interface{ Scan(...any) error }) (Repair, error) {
 	var r Repair
 	err := row.Scan(&r.ID, &r.Type, &r.Status, &r.RequiredGuarantee, &r.ProjectID, &r.TargetModelID, &r.BaseModelVersionID, &r.RequestedBy,
 		&r.BaseDatasetVersionID, &r.RollbackTo, &r.StrategyID, &r.IDListArtifactID,
 		&r.CandidateDatasetID, &r.CandidateModelID, &r.ApprovedBy,
-		&r.Guarantee, &r.PathTaken, &r.InfeasibleCode, &r.Reason, &r.Unknown, &r.AlreadyForgotten, &r.Forgotten, &r.Submitted, &r.ApprovedAt, &r.CreatedAt)
+		&r.Guarantee, &r.PathTaken, &r.InfeasibleCode, &r.Reason, &r.Unknown, &r.AlreadyForgotten, &r.Forgotten, &r.Submitted, &r.ApprovedAt, &r.CreatedAt,
+		&r.Justification, &r.BackdoorProbe, &r.StrategyParams, &r.RetryOf, &r.AttemptNo, &r.AttemptKey, &r.PrecheckOutcome)
 	return r, mapNoRows(err)
 }
 
 // InsertRepair creates a repair. The partial unique index allows one live repair per model → ErrConflict.
 func InsertRepair(ctx context.Context, q Q, r Repair) error {
 	_, err := q.Exec(ctx, `INSERT INTO repair_requests (id, type, status, required_guarantee, project_id, target_model_id, base_model_version_id,
-		requested_by, base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id, reason, submitted_count)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		requested_by, base_dataset_version_id, rollback_to_version_id, strategy_id, id_list_artifact_id, reason, submitted_count, drift_event_id,
+		justification_category, backdoor_probe, strategy_params, retry_of_repair_id, attempt_no, attempt_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19,$20,$21)`,
 		r.ID, r.Type, r.Status, r.RequiredGuarantee, r.ProjectID, r.TargetModelID, r.BaseModelVersionID, r.RequestedBy,
-		r.BaseDatasetVersionID, r.RollbackTo, r.StrategyID, r.IDListArtifactID, r.Reason, r.Submitted)
+		r.BaseDatasetVersionID, r.RollbackTo, r.StrategyID, r.IDListArtifactID, r.Reason, r.Submitted, r.DriftEventID,
+		r.Justification, nullableJSON(r.BackdoorProbe), nullableJSON(r.StrategyParams), r.RetryOf, attemptNo(r.AttemptNo), r.AttemptKey)
 	if IsUnique(err) {
 		return ErrConflict
 	}
 	return err
+}
+
+func nullableJSON(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return string(raw)
+}
+
+func attemptNo(value int) int {
+	if value == 0 {
+		return 1
+	}
+	return value
 }
 
 // GetRepair loads a repair.
@@ -57,6 +82,35 @@ func GetRepair(ctx context.Context, q Q, id uuid.UUID) (Repair, error) {
 // LockRepair row-locks a repair for a lifecycle step (lock order: repair → model → dataset).
 func LockRepair(ctx context.Context, q Q, id uuid.UUID) (Repair, error) {
 	return scanRepair(q.QueryRow(ctx, `SELECT `+repairCols+` FROM repair_requests WHERE id=$1 FOR UPDATE`, id))
+}
+
+// AttemptChainState locks the chain root and returns the next bounded semantic attempt number.
+func AttemptChainState(ctx context.Context, q Q, source uuid.UUID) (Repair, uuid.UUID, int, error) {
+	r, err := LockRepair(ctx, q, source)
+	if err != nil {
+		return Repair{}, uuid.Nil, 0, err
+	}
+	root := r.ID
+	if r.RetryOf != nil {
+		root = *r.RetryOf
+	}
+	if root != r.ID {
+		if _, err := LockRepair(ctx, q, root); err != nil {
+			return Repair{}, uuid.Nil, 0, err
+		}
+	}
+	var maxAttempt int
+	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(attempt_no),0) FROM repair_requests
+		WHERE id=$1 OR retry_of_repair_id=$1`, root).Scan(&maxAttempt); err != nil {
+		return Repair{}, uuid.Nil, 0, err
+	}
+	return r, root, maxAttempt + 1, nil
+}
+
+func AttemptKeyExists(ctx context.Context, q Q, key string) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM repair_requests WHERE attempt_key=$1)`, key).Scan(&exists)
+	return exists, err
 }
 
 // ListRepairs pages newest first.
@@ -81,7 +135,7 @@ func ListRepairs(ctx context.Context, q Q, after *Cursor, limit int) ([]Repair, 
 
 // RepairPatch carries the optional columns a transition may set; nil leaves a column unchanged.
 type RepairPatch struct {
-	Guarantee, PathTaken, InfeasibleCode                     *string
+	Guarantee, PathTaken, InfeasibleCode, PrecheckOutcome    *string
 	Unknown, AlreadyForgotten, Forgotten                     *int
 	StrategyID, CandidateDataset, CandidateModel, ApprovedBy *uuid.UUID
 }
@@ -100,10 +154,11 @@ func TransitionRepair(ctx context.Context, q Q, id uuid.UUID, from, to string, p
 		candidate_dataset_version_id=COALESCE($11::uuid, candidate_dataset_version_id),
 		candidate_model_version_id=COALESCE($12::uuid, candidate_model_version_id),
 		approved_by=COALESCE($13::uuid, approved_by),
-		approved_at=CASE WHEN $13::uuid IS NOT NULL THEN now() ELSE approved_at END
+		approved_at=CASE WHEN $13::uuid IS NOT NULL THEN now() ELSE approved_at END,
+		precheck_outcome=COALESCE($14::text, precheck_outcome)
 		WHERE id=$1 AND status=$2::text`,
 		id, from, to, p.Guarantee, p.PathTaken, p.InfeasibleCode, p.Unknown, p.AlreadyForgotten, p.Forgotten,
-		p.StrategyID, p.CandidateDataset, p.CandidateModel, p.ApprovedBy)
+		p.StrategyID, p.CandidateDataset, p.CandidateModel, p.ApprovedBy, p.PrecheckOutcome)
 	if err != nil {
 		if IsCheck(err) {
 			return ErrConflict
@@ -182,6 +237,27 @@ func JobBackend(ctx context.Context, q Q, job uuid.UUID) (string, error) {
 	return b, mapNoRows(err)
 }
 
+// JobCreatedBy returns the immutable requester used for chained platform jobs.
+func JobCreatedBy(ctx context.Context, q Q, job uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := q.QueryRow(ctx, `SELECT created_by FROM jobs WHERE id=$1`, job).Scan(&id)
+	return id, mapNoRows(err)
+}
+
+// InitialPromotionReady requires a validated dataset and a succeeded frozen baseline evaluation.
+func InitialPromotionReady(ctx context.Context, q Q, version uuid.UUID) (bool, error) {
+	var ready bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM model_versions mv
+		JOIN dataset_versions dv ON dv.id=mv.trained_on_dataset_version_id
+		JOIN jobs j ON j.type='evaluate' AND j.status='succeeded'
+		WHERE mv.id=$1 AND dv.validation_status='valid'
+		  AND j.job_spec->>'evaluation_kind'='baseline'
+		  AND j.job_spec->>'model_version_id'=$1::text
+	)`, version).Scan(&ready)
+	return ready, err
+}
+
 // JobStrategy returns the strategy a job runs.
 func JobStrategy(ctx context.Context, q Q, job uuid.UUID) (StrategyInfo, error) {
 	var id *uuid.UUID
@@ -240,6 +316,66 @@ func RepairMetrics(ctx context.Context, q Q, repair uuid.UUID) (map[string]float
 		out[n] = v
 	}
 	return out, rows.Err()
+}
+
+func RepairMetricsByKind(ctx context.Context, q Q, repair uuid.UUID, kind string) (map[string]float64, error) {
+	rows, err := q.Query(ctx, `SELECT m.name, m.value FROM metrics m JOIN jobs j ON j.id=m.job_id
+		WHERE j.repair_request_id=$1 AND j.type='evaluate' AND j.job_spec->>'evaluation_kind'=$2`, repair, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var name string
+		var value float64
+		if err := rows.Scan(&name, &value); err != nil {
+			return nil, err
+		}
+		out[name] = value
+	}
+	return out, rows.Err()
+}
+
+func RepairChain(ctx context.Context, q Q, id uuid.UUID) ([]Repair, error) {
+	r, err := GetRepair(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	root := r.ID
+	if r.RetryOf != nil {
+		root = *r.RetryOf
+	}
+	rows, err := q.Query(ctx, `SELECT `+repairCols+` FROM repair_requests
+		WHERE id=$1 OR retry_of_repair_id=$1 ORDER BY attempt_no, created_at, id`, root)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []Repair
+	for rows.Next() {
+		item, err := scanRepair(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func StrategyIdentity(ctx context.Context, q Q, id uuid.UUID) (string, string, error) {
+	var name, version string
+	err := q.QueryRow(ctx, `SELECT name, version FROM unlearning_strategies WHERE id=$1`, id).Scan(&name, &version)
+	return name, version, mapNoRows(err)
+}
+
+func RepairEvaluationProfile(ctx context.Context, q Q, repair uuid.UUID) (json.RawMessage, int, error) {
+	var raw string
+	var seed int
+	err := q.QueryRow(ctx, `SELECT COALESCE(job_spec->'profile','{}'::jsonb)::text, COALESCE((job_spec->>'seed')::int,0)
+		FROM jobs WHERE repair_request_id=$1 AND type='evaluate' AND job_spec->>'evaluation_kind' IN ('candidate','influence_precheck')
+		ORDER BY CASE job_spec->>'evaluation_kind' WHEN 'candidate' THEN 0 ELSE 1 END LIMIT 1`, repair).Scan(&raw, &seed)
+	return json.RawMessage(raw), seed, mapNoRows(err)
 }
 
 // --- lineage ---
@@ -431,7 +567,9 @@ func ModelVersionCreator(ctx context.Context, q Q, version uuid.UUID) (uuid.UUID
 // EnabledStrategies lists enabled strategies with their manifest-declared exactness.
 func EnabledStrategies(ctx context.Context, q Q) ([]StrategyInfo, error) {
 	rows, err := q.Query(ctx, `SELECT id, name, version, enabled, COALESCE(manifest->>'min_hardware','cpu'), (manifest->'job_spec_schema')::text,
-		COALESCE((manifest->>'exact_unlearning')::boolean,false) FROM unlearning_strategies WHERE enabled ORDER BY name, version LIMIT 200`)
+		COALESCE((manifest->>'exact_unlearning')::boolean,false), COALESCE(manifest->'compatible_templates','[]'::jsonb)::text,
+		COALESCE(manifest->'compatible_training_modes','[]'::jsonb)::text, COALESCE((manifest->>'max_parameter_count')::int,0)
+		FROM unlearning_strategies WHERE enabled ORDER BY name, version LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -439,11 +577,14 @@ func EnabledStrategies(ctx context.Context, q Q) ([]StrategyInfo, error) {
 	var out []StrategyInfo
 	for rows.Next() {
 		var s StrategyInfo
-		var schema string
-		if err := rows.Scan(&s.ID, &s.Name, &s.Version, &s.Enabled, &s.MinHardware, &schema, &s.Exact); err != nil {
+		var schema, templates, modes string
+		if err := rows.Scan(&s.ID, &s.Name, &s.Version, &s.Enabled, &s.MinHardware, &schema, &s.Exact, &templates, &modes, &s.MaxParameters); err != nil {
 			return nil, err
 		}
 		s.Schema = []byte(schema)
+		if json.Unmarshal([]byte(templates), &s.Templates) != nil || json.Unmarshal([]byte(modes), &s.Modes) != nil {
+			return nil, ErrConflict
+		}
 		out = append(out, s)
 	}
 	return out, rows.Err()

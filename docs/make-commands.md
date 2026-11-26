@@ -6,10 +6,12 @@ This guide is the developer-facing contract for the repository's `make` targets.
 
 | Goal | Command |
 |---|---|
-| Prepare a new checkout | `make setup` |
+| Initialize or reconcile a checkout | `make init` |
 | Start or resume the local PostgreSQL service | `make dev` |
 | Apply schema migrations | `make migrate` |
 | Validate configuration without starting the server | `make check-config` |
+| Validate database, schema, admin, artifacts, worker token, and plugins | `make doctor` |
+| Start the control plane | `make serve` |
 | Run fast unit and contract tests | `make test` |
 | Run static analysis and strict type checks | `make lint` |
 | Run database integration tests | `make test-int` |
@@ -35,16 +37,33 @@ The commands act on four different scopes. Check the scope before running a comm
 
 ### `make setup`
 
-Use once for a new checkout.
+Use directly when only PostgreSQL and its roles need reconciliation. Most developers should use `make init`.
 
-- Requires Docker, Compose, OpenSSL, and `POSTGRES_IMAGE` set to a verified digest-pinned PostgreSQL image.
-- Generates `.env` with mode `0600` without printing secrets.
+- Requires Docker, Compose, and OpenSSL. A new `.env` additionally requires `POSTGRES_IMAGE` set to a verified digest-pinned PostgreSQL image.
+- Generates `.env` with mode `0600` without printing secrets when it is absent.
+- Reuses an existing mode-`0600` `.env` and idempotently recreates/reconciles database roles when a volume was replaced.
 - Starts PostgreSQL and creates the restricted `lethe_app` and `lethe_migrator` roles.
-- Refuses to overwrite an existing `.env`.
 - Scope: secrets, Compose runtime, persistent database roles.
 - Responsibility: environment owner or developer onboarding the checkout.
 
 It does not apply application migrations or create the first admin.
+
+### `make init`
+
+The idempotent application initialization path: reconciles PostgreSQL and roles, applies migrations, ensures the
+bootstrap admin/system identity exists, and builds the embedded SPA. Running it again is safe and does not rotate
+credentials.
+
+### `make serve`
+
+Starts the control plane after fail-closed checks for database connectivity, current schema, an initialized admin,
+the artifact backend, route completeness, and successful socket binding. It never announces `server.listening`
+before the socket has actually been acquired.
+
+### `make doctor`
+
+Performs non-secret readiness checks without starting long-running processes. It validates the database/schema/admin
+and artifact backend, then validates the protected demo worker token shape and discovers all installed strategies.
 
 ### `make dev`
 
@@ -90,7 +109,8 @@ Creates the first admin and system identity using bootstrap values from `.env`.
 - Requires a migrated database.
 - Scope: persistent identities and an audit row.
 - Responsibility: environment owner during initial initialization.
-- One-shot: refusal when an admin already exists is expected; use normal admin APIs afterward.
+- Idempotent through Make: an existing admin is reported as already initialized and succeeds. The low-level
+  `bootstrap-admin` CLI command retains its one-shot conflict behavior for automation that needs it.
 
 ### `make psql`
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ type Strategy struct {
 	Enabled, Exact        bool
 	MinHardware           string
 	CreatedAt             time.Time
+	Manifest              json.RawMessage
 }
 
 // RegisterStrategy inserts a disabled strategy. Same (name,version) with an identical manifest is an
@@ -40,7 +42,7 @@ func RegisterStrategy(ctx context.Context, q Q, id uuid.UUID, name, version, api
 // ListStrategies pages the first 200 strategies by name/version.
 func ListStrategies(ctx context.Context, q Q) ([]Strategy, error) {
 	rows, err := q.Query(ctx, `SELECT id, name, version, api_version, enabled, (manifest->>'exact_unlearning')::boolean,
-		manifest->>'min_hardware', created_at FROM unlearning_strategies ORDER BY name, version LIMIT 200`)
+		manifest->>'min_hardware', created_at, manifest::text FROM unlearning_strategies ORDER BY name, version LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -48,9 +50,11 @@ func ListStrategies(ctx context.Context, q Q) ([]Strategy, error) {
 	var out []Strategy
 	for rows.Next() {
 		var s Strategy
-		if err := rows.Scan(&s.ID, &s.Name, &s.Version, &s.APIVer, &s.Enabled, &s.Exact, &s.MinHardware, &s.CreatedAt); err != nil {
+		var manifest string
+		if err := rows.Scan(&s.ID, &s.Name, &s.Version, &s.APIVer, &s.Enabled, &s.Exact, &s.MinHardware, &s.CreatedAt, &manifest); err != nil {
 			return nil, err
 		}
+		s.Manifest = json.RawMessage(manifest)
 		out = append(out, s)
 	}
 	return out, rows.Err()

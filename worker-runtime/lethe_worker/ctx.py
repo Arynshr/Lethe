@@ -15,7 +15,7 @@ from lethe_worker.models import Checkpoint, Slot
 from lethe_worker.uri import validate_key
 
 MAX_STATE_BYTES = 16 << 20
-_READ_PREFIXES = ("datasets", "models", "repairs")  # worker may read these (SEC-ART-06)
+_READ_PREFIXES = ("datasets", "models", "repairs", "drift")  # worker may read these (SEC-ART-06, ADR-0005)
 _NAME = re.compile(r"^[a-z0-9_.-]{1,64}$")
 
 

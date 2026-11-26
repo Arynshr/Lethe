@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -37,7 +38,7 @@ var (
 
 const (
 	maxArtifacts  = 16
-	maxMetrics    = 64
+	maxMetrics    = 512
 	maxSizeBytes  = 1 << 30
 	maxMessageLen = 1024
 	apiVersion    = "v1"
@@ -62,10 +63,8 @@ func failSpec(code string) (contracts.FailCodeSpec, bool) {
 
 // Service implements the worker use cases.
 type Service struct {
-	DB    *store.DB
-	Sched interface {
-		Cancel(context.Context, store.Q, uuid.UUID) (queue.Status, error)
-	}
+	DB      *store.DB
+	Sched   scheduler.Backend
 	Agg     *audit.Aggregator
 	Log     *slog.Logger
 	Poll    time.Duration
@@ -73,6 +72,8 @@ type Service struct {
 	Sleep   func(context.Context, time.Duration) // injected; tests never sleep
 	NewID   func() uuid.UUID
 	Repairs RepairHooks // nil only in tests that never run repair jobs
+	Drift   DriftHooks  // nil only in tests that never run drift jobs
+	Profile queue.EvaluationProfile
 }
 
 // Caps are reported capability hints; they steer routing, never grant access (SEC-WRK-03).
@@ -207,7 +208,23 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 		} else {
 			invalid = checkSlots(jtype, spec, in)
 		}
-		repairJob := jtype == "unlearn" || jtype == "evaluate"
+		if invalid == "" && jtype == "drift_check" {
+			if s.Drift == nil {
+				invalid = "no_drift_hooks"
+			} else if !validDriftMetrics(in.Metrics) {
+				invalid = "bad_metrics"
+			}
+		}
+		evaluationKind := ""
+		if jtype == "evaluate" {
+			var evaluation struct {
+				EvaluationKind string `json:"evaluation_kind"`
+			}
+			if err := json.Unmarshal(raw, &evaluation); err == nil {
+				evaluationKind = evaluation.EvaluationKind
+			}
+		}
+		repairJob := jtype == "unlearn" || jtype == "evaluate" && evaluationKind != "dataset_validation" && evaluationKind != "baseline"
 		if invalid == "" && repairJob {
 			if s.Repairs == nil {
 				invalid = "no_repair_hooks"
@@ -246,13 +263,88 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 				return err
 			}
 			if jtype == "train" && sl.Kind == "model" {
-				if err := store.InsertReadyModelVersion(ctx, q, s.NewID(), spec.ModelID, spec.DatasetVersionID, sl.Key, a.Checksum, in.PathTaken); err != nil {
+				versionID := s.NewID()
+				if err := store.InsertReadyModelVersion(ctx, q, versionID, spec.ModelID, spec.DatasetVersionID, sl.Key, a.Checksum, in.PathTaken); err != nil {
+					return err
+				}
+				templated, err := store.ModelHasTemplate(ctx, q, spec.ModelID)
+				if err != nil {
+					return err
+				}
+				if !templated {
+					continue
+				}
+				backend, err := store.JobBackend(ctx, q, job)
+				if err != nil {
+					return err
+				}
+				createdBy, err := store.JobCreatedBy(ctx, q, job)
+				if err != nil {
+					return err
+				}
+				baselineID := s.NewID()
+				profile := s.Profile
+				if profile.ID == "" {
+					profile = defaultEvaluationProfile()
+				}
+				base := queue.ArtifactRef{Key: sl.Key, Checksum: a.Checksum}
+				seed := spec.Params.Seed
+				var trainV2 queue.TrainSpecV2
+				if err := json.Unmarshal(raw, &trainV2); err == nil && trainV2.Parameters.Epochs > 0 {
+					seed = trainV2.Parameters.Seed
+				}
+				evalSpec, err := json.Marshal(queue.EvaluateSpecV2{Kind: "evaluate", EvaluationKind: "baseline", ModelID: &spec.ModelID,
+					ModelVersionID: &versionID, DatasetVersionID: spec.DatasetVersionID, Dataset: spec.Dataset, BaseModel: &base,
+					Profile: &profile, Seed: seed, Slots: []queue.Slot{}, CheckpointPrefix: "checkpoints/" + baselineID.String()})
+				if err != nil {
+					return err
+				}
+				if _, _, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: baselineID, CreatedBy: createdBy,
+					DedupKey: "baseline:" + versionID.String(), Type: "evaluate", Backend: backend, Hardware: "cpu", Spec: evalSpec,
+					SpecVersion: queue.SpecVersionEvaluateV2, SkipAdmission: true}); err != nil {
 					return err
 				}
 			}
 		}
 		for n, v := range in.Metrics {
 			if err := store.InsertMetric(ctx, q, job, n, v); err != nil {
+				return err
+			}
+		}
+		if jtype == "evaluate" && evaluationKind == "dataset_validation" {
+			var evaluation queue.EvaluateSpecV2
+			if err := json.Unmarshal(raw, &evaluation); err != nil {
+				return err
+			}
+			summary, valid, rowCount, errorCount, err := validationSummary(in.Metrics)
+			if err != nil {
+				return err
+			}
+			if err := store.CompleteDatasetValidation(ctx, q, evaluation.DatasetVersionID, valid, summary); err != nil {
+				return err
+			}
+			vid := evaluation.DatasetVersionID
+			status := "invalid"
+			if valid {
+				status = "valid"
+			}
+			if err := audit.Write(ctx, q, audit.Entry{Action: audit.DatasetValidationCompleted, ResourceType: "dataset_version", ResourceID: &vid,
+				Meta: map[string]any{"status": status, "row_count": rowCount, "error_count": errorCount}}); err != nil {
+				return err
+			}
+		}
+		if jtype == "evaluate" && evaluationKind == "baseline" {
+			var evaluation queue.EvaluateSpecV2
+			if err := json.Unmarshal(raw, &evaluation); err != nil || evaluation.ModelVersionID == nil {
+				return ErrInvalidResult
+			}
+			if err := audit.Write(ctx, q, audit.Entry{Action: audit.BaselineEvaluationCompleted, ResourceType: "model_version",
+				ResourceID: evaluation.ModelVersionID}); err != nil {
+				return err
+			}
+		}
+		if jtype == "drift_check" {
+			if err := s.Drift.OnDriftChecked(ctx, q, completedOf(job, jtype, raw, spec, in)); err != nil {
 				return err
 			}
 		}
@@ -276,6 +368,40 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 	}
 	s.Log.Info("job.completed", "worker_id", w.ID, "job_id", job, "attempt", in.Attempt)
 	return nil
+}
+
+func defaultEvaluationProfile() queue.EvaluationProfile {
+	return queue.EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000, Confidence: .95,
+		RetainSample: 5000, LossMargin: .02, MIAMargin: .02, ASRFloor: .1, RetainDropMax: .02}
+}
+
+func validationSummary(metrics map[string]float64) ([]byte, bool, int, int, error) {
+	required := []string{"validation.row_count", "validation.train_rows", "validation.val_rows", "validation.test_rows",
+		"validation.feature_count", "validation.class_count", "validation.missing_value_count", "validation.error_count"}
+	for _, name := range required {
+		value, ok := metrics[name]
+		if !ok || value != math.Trunc(value) || value < 0 {
+			return nil, false, 0, 0, ErrInvalidResult
+		}
+	}
+	for name, value := range metrics {
+		if !strings.HasPrefix(name, "validation.") || value != math.Trunc(value) || value < 0 {
+			return nil, false, 0, 0, ErrInvalidResult
+		}
+	}
+	errorCounts := map[string]int{}
+	for name, value := range metrics {
+		if strings.HasPrefix(name, "validation.error.") {
+			errorCounts[strings.TrimPrefix(name, "validation.error.")] = int(value)
+		}
+	}
+	errorCount, rowCount := int(metrics["validation.error_count"]), int(metrics["validation.row_count"])
+	summary, err := json.Marshal(map[string]any{
+		"row_count": rowCount, "split_sizes": map[string]int{"train": int(metrics["validation.train_rows"]), "val": int(metrics["validation.val_rows"]), "test": int(metrics["validation.test_rows"])},
+		"feature_count": int(metrics["validation.feature_count"]), "class_count": int(metrics["validation.class_count"]),
+		"missing_value_count": int(metrics["validation.missing_value_count"]), "error_counts": errorCounts,
+	})
+	return summary, errorCount == 0, rowCount, errorCount, err
 }
 
 // completedOf binds each reported artifact to its server-allocated slot (kind + key); the worker only supplies checksums.

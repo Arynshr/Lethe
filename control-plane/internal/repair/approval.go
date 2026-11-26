@@ -51,7 +51,7 @@ func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) e
 				return policy.ErrBaseMoved
 			}
 		}
-		if r.Type == "rollback" && r.RollbackTo != nil {
+		if (r.Type == "rollback" || r.Type == "drift") && r.RollbackTo != nil {
 			t, err := store.GetModelVersionFull(ctx, q, *r.RollbackTo)
 			if err != nil {
 				return err
@@ -76,7 +76,7 @@ func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) e
 			if err := store.PromoteModelVersion(ctx, q, r.TargetModelID, *r.CandidateModelID, "pending_approval"); err != nil {
 				return err
 			}
-		case "rollback":
+		case "rollback", "drift":
 			if err := store.PromoteModelVersion(ctx, q, r.TargetModelID, *r.RollbackTo, "superseded"); err != nil {
 				return err
 			}
@@ -84,7 +84,7 @@ func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) e
 		if err := s.audit(ctx, q, a, audit.RepairApprove, id, map[string]any{"type": r.Type}); err != nil {
 			return err
 		}
-		if r.Type == "rollback" {
+		if r.Type == "rollback" || r.Type == "drift" {
 			return s.audit(ctx, q, a, audit.RollbackApplied, id, nil)
 		}
 		return s.audit(ctx, q, a, audit.ForgetApplied, id, map[string]any{"guarantee": *r.Guarantee, "path_taken": deref(r.PathTaken),

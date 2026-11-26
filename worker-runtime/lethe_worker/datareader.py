@@ -16,6 +16,7 @@ import numpy as np
 from safetensors.numpy import load
 
 from lethe_worker.errors import InvalidResultError
+from lethe_worker.parquet_data import load_parquet
 
 MAX_ROWS = 1_000_000
 MAX_COLS = 1024
@@ -54,8 +55,8 @@ class Classification:
     unknown: int
     already_forgotten: int
     forgotten: int
-    old_excluded: tuple[int, ...]
-    new_excluded: tuple[int, ...]
+    old_excluded: tuple[int | str, ...]
+    new_excluded: tuple[int | str, ...]
 
     def counts(self) -> dict[str, int]:
         return {"unknown": self.unknown, "already_forgotten": self.already_forgotten, "forgotten": self.forgotten}
@@ -69,8 +70,9 @@ class Classification:
         return set(self.old_excluded) <= set(self.new_excluded)
 
 
-def build_exclusion(ids: Sequence[int]) -> bytes:
-    return json.dumps({"version": 1, "ids": [str(i) for i in sorted(set(ids))]}, separators=(",", ":")).encode()
+def build_exclusion(ids: Sequence[int | str]) -> bytes:
+    values = sorted({str(i) for i in ids})
+    return json.dumps({"version": 1, "ids": values}, separators=(",", ":")).encode()
 
 
 def parse_id_list(data: bytes, max_ids: int = MAX_EXCLUSION_IDS) -> list[str]:
@@ -112,9 +114,12 @@ class DataReader:
         self._read = read
 
     # --- loading ---
-    def _dataset(self, ds: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    def _dataset(self, ds: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray]:
         key, checksum = _ref(ds)
         data = self._read(key, checksum, MAX_DATASET_BYTES)
+        if data[:4] == b"PAR1":
+            rows = load_parquet(data)
+            return rows.x, rows.y, rows.ids, rows.split
         try:
             t = load(data)
         except Exception as e:  # noqa: BLE001 - parser errors are untrusted-input failures
@@ -136,9 +141,9 @@ class DataReader:
             ids.dtype != np.int64 or ids.shape != (len(x),) or (ids < 0).any() or len(np.unique(ids)) != len(ids)
         ):
             raise InvalidResultError("dataset ids invalid")
-        return x, y.astype(np.int64), ids
+        return x, y.astype(np.int64), ids, np.full(len(y), "train", dtype=object)
 
-    def _exclusion(self, ref: Mapping[str, Any] | None) -> frozenset[int]:
+    def _exclusion(self, ref: Mapping[str, Any] | None) -> frozenset[int | str]:
         if ref is None:
             return frozenset()
         key, checksum = _ref(ref)
@@ -146,66 +151,87 @@ class DataReader:
             ids = parse_id_list(self._read(key, checksum, MAX_LIST_BYTES))
         except FileNotFoundError as e:
             raise ExclusionUnavailableError from e
-        out: list[int] = []
+        out: list[int | str] = []
         for s in ids:
             v = _canonical(s)
-            if v is None:
-                raise ExclusionUnavailableError
-            out.append(v)
+            out.append(v if v is not None else s)
         return frozenset(out)
 
     # --- public reads ---
     def read(self, ds: Mapping[str, Any], exclusion: Mapping[str, Any] | None = None) -> Rows:
         """Kept rows only. Fails closed if the exclusion list cannot be loaded or cannot be applied."""
-        x, y, ids = self._dataset(ds)
+        x, y, ids, split = self._dataset(ds)
         excl = self._exclusion(exclusion)
+        train = split == "train"
         if excl:
             if ids is None:
                 raise ExclusionUnavailableError  # cannot honor tombstones without row identity
-            keep = ~np.isin(ids, np.fromiter(excl, dtype=np.int64, count=len(excl)))
+            if np.issubdtype(ids.dtype, np.integer) and any(not isinstance(value, int) for value in excl):
+                raise ExclusionUnavailableError
+            keep = train & ~np.isin(ids, np.asarray(list(excl), dtype=ids.dtype))
             pos = np.flatnonzero(keep).astype(np.int64)
         else:
-            pos = np.arange(len(x), dtype=np.int64)
+            pos = np.flatnonzero(train).astype(np.int64)
         if len(pos) < 2 or len(np.unique(y[pos])) < 2:
             raise InvalidResultError("not enough retained rows or classes")
+        return Rows(x[pos], y[pos], pos, len(x))
+
+    def read_split(self, ds: Mapping[str, Any], split_name: str, exclusion: Mapping[str, Any] | None = None) -> Rows:
+        """Evaluation-only split read. Strategies continue to receive `read_dataset`, which is train-only."""
+        if split_name not in ("val", "test"):
+            raise InvalidResultError("evaluation split is invalid")
+        x, y, ids, split = self._dataset(ds)
+        keep = split == split_name
+        excluded = self._exclusion(exclusion)
+        if excluded:
+            if ids is None:
+                raise ExclusionUnavailableError
+            keep &= ~np.isin(ids.astype(str), np.asarray([str(v) for v in excluded], dtype=str))
+        pos = np.flatnonzero(keep).astype(np.int64)
+        if not len(pos):
+            raise InvalidResultError("evaluation split is empty")
         return Rows(x[pos], y[pos], pos, len(x))
 
     def classify(
         self, ds: Mapping[str, Any], exclusion: Mapping[str, Any] | None, requested: Sequence[str]
     ) -> Classification:
         """Match requested IDs on the worker (the control plane never reads rows). Yields counts and positions only."""
-        _, _, ids = self._dataset(ds)
+        _, _, ids, split = self._dataset(ds)
         old = self._exclusion(exclusion)
         if ids is None:
             return Classification(
                 np.empty(0, dtype=np.int64), len(requested), 0, 0, tuple(sorted(old)), tuple(sorted(old))
             )
-        where = {int(v): i for i, v in enumerate(ids.tolist())}
-        new: set[int] = set()
+        where = {str(v): i for i, v in enumerate(ids.tolist())}
+        old_strings = {str(v) for v in old}
+        new: set[str] = set()
         unknown = already = 0
         for r in requested:
-            v = _canonical(r)
-            if v is None or v not in where:
+            if r not in where:
                 unknown += 1
-            elif v in old:
+            elif r in old_strings:
                 already += 1
             else:
-                new.add(v)
-        pos = np.array(sorted(where[v] for v in new), dtype=np.int64)
-        return Classification(pos, unknown, already, len(new), tuple(sorted(old)), tuple(sorted(old | new)))
+                new.add(r)
+        pos = np.array(sorted(where[v] for v in new if split[where[v]] == "train"), dtype=np.int64)
+        normalized_new: set[int | str] = set()
+        for value in new:
+            canonical = _canonical(value)
+            normalized_new.add(value if canonical is None else canonical)
+        return Classification(
+            pos, unknown, already, len(new), tuple(sorted(old, key=str)), tuple(sorted(old | normalized_new, key=str))
+        )
 
     def read_forgotten(self, ds: Mapping[str, Any], id_list: Mapping[str, Any]) -> Rows:
         """EVALUATION ONLY: the forgotten rows, to measure that influence was removed. Not exposed to plugins."""
-        x, y, ids = self._dataset(ds)
+        x, y, ids, split = self._dataset(ds)
         if ids is None:
             raise InvalidResultError("dataset has no ids")
         key, checksum = _ref(id_list)
-        want = {
-            v
-            for s in parse_id_list(self._read(key, checksum, MAX_LIST_BYTES), MAX_REQUEST_IDS)
-            if (v := _canonical(s)) is not None
-        }
-        pos = np.flatnonzero(np.isin(ids, np.fromiter(want, dtype=np.int64, count=len(want)))).astype(np.int64)
+        want = set(parse_id_list(self._read(key, checksum, MAX_LIST_BYTES), MAX_REQUEST_IDS))
+        pos = np.flatnonzero(np.isin(ids.astype(str), np.asarray(sorted(want), dtype=str)) & (split == "train")).astype(
+            np.int64
+        )
         if len(pos) == 0:
             raise InvalidResultError("no forgotten rows found")
         return Rows(x[pos], y[pos], pos, len(x))

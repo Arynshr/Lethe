@@ -68,7 +68,7 @@ func TestUI_ClientRouteFallsBackToShell_MissingAssetAndDirsDoNot(t *testing.T) {
 
 func TestUI_NeverAnswersAPIPathsAndRejectsTraversal(t *testing.T) {
 	f := uiTestApp(built())
-	for _, p := range []string{"/v1/unknown", "/v1"} {
+	for _, p := range []string{"/v1/unknown", "/v1", "/metrics"} {
 		r, body := get(t, f, "GET", p)
 		if r.StatusCode != 404 || strings.Contains(body, "<title>") {
 			t.Errorf("%s: SPA must not answer API paths: %d", p, r.StatusCode)
