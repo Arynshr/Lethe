@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../../api/endpoints";
 import { ApiError } from "../../api/client";
 import type { EvidenceReport, Repair, Session } from "../../api/types";
-import { Btn, Confirm, ErrorNote, Field, Guarantee, PageHead, Status, Table } from "../../components/ui";
+import { Btn, Confirm, ErrorNote, Field, Guarantee, PageHead, Status, StatusTrack, Table } from "../../components/ui";
 import { defaultsFor, ParameterFields } from "../../components/parameter-fields";
 import { label, short, when } from "../../lib/format";
 import { can } from "../../lib/roles";
@@ -123,6 +123,7 @@ export function RepairDetail({ id, session }: { id: string; session: Session }) 
         <Status value={r.status} />
       </PageHead>
 
+      <StatusTrack status={r.status} />
       {pending && r.approximate && <div className="notice warn">Approximate result: this repair does not carry an exact-unlearning guarantee.</div>}
       {r.infeasible_code && <div className="notice bad">Infeasible: <span className="mono">{r.infeasible_code}</span></div>}
       {(pending || !TERMINAL.includes(r.status)) && <div className="field" />}
@@ -159,7 +160,7 @@ export function RepairDetail({ id, session }: { id: string; session: Session }) 
       </div>}
       <ErrorNote error={error} />
 
-      <div className="row">
+      <div className="row actionbar">
         {pending && can(session, "admin") && (
           <>
             <Confirm kind="primary" onConfirm={() => void act(() => api.approve(id))()}>Approve</Confirm>

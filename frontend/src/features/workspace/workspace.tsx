@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ApiError } from "../../api/client";
 import { api } from "../../api/endpoints";
 import type { Session } from "../../api/types";
-import { Btn, ErrorNote, Field, PageHead, Status, Table } from "../../components/ui";
+import { Btn, ErrorNote, Field, PageHead, Status, Stepper, Table } from "../../components/ui";
 import { defaultsFor, ParameterFields } from "../../components/parameter-fields";
 import type { ParameterSchema } from "../../api/types";
 import { UUID } from "../../lib/format";
@@ -60,6 +60,7 @@ export function DataTrain({ session }: { session: Session }) {
   } catch (e) { setError(e as ApiError); } };
   const refreshValidation = async () => { try { setValidation(await api.datasetVersion(datasetVersionId)); } catch (e) { setError(e as ApiError); } };
   return <><PageHead title="Datasets and training" sub="Upload Parquet, wait for validation, then train" /><ErrorNote error={error} />
+    <Stepper steps={["Dataset", "Upload", "Validate", "Train"]} current={!datasetId ? 0 : !datasetVersionId ? 1 : validation?.validation_status !== "valid" ? 2 : 3} />
     {!can(session, "operator") ? <div className="empty">Operator access is required.</div> : <div className="grid2">
       <div className="card"><h2>1 · Dataset</h2><Field label="Project"><select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">Select…</option>{projects.data?.items.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}</select></Field><Field label="Dataset name"><input className="input" value={datasetName} onChange={(e) => setDatasetName(e.target.value)} /></Field><Btn disabled={!projectId || !datasetName} onClick={() => void createDataset()}>Create</Btn><Field label="Dataset ID"><input className="input mono" value={datasetId} onChange={(e) => setDatasetId(e.target.value)} /></Field></div>
       <div className="card"><h2>2 · Upload version</h2><Field label="Parquet file"><input className="input" type="file" accept=".parquet,application/octet-stream" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field><Field label="Parent version (for append)"><input className="input mono" value={parent} onChange={(e) => setParent(e.target.value)} /></Field><Btn disabled={!datasetId || !file} onClick={() => void upload()}>Upload and validate</Btn><Field label="Dataset version ID"><input className="input mono" value={datasetVersionId} onChange={(e) => setDatasetVersionId(e.target.value)} /></Field></div>
