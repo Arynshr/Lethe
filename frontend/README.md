@@ -20,3 +20,8 @@ and no external fonts or images; unknown `/v1/*` returns JSON 404; hash routing 
 - `eslint`, `typescript-eslint`, `eslint-plugin-security`: maintained TypeScript and security linting required by the project; MIT/Apache-2.0; build-time only.
 
 Names and release dates were checked against the official npm registry on 2026-11-24. All direct versions are exact pins and were published no later than the 2026-11-10 cutoff. TypeScript 6.0.3 is the newest eligible release within `typescript-eslint`'s declared `<6.1.0` peer range.
+
+## Redesign (landing + dark console)
+- Signed out: `#/` shows the public landing page; any other route shows sign-in and resumes there afterwards. Signed in: default route is `#/overview`.
+- Fonts are first-party: add `public/fonts/inter-variable.woff2` and `jetbrains-mono-variable.woff2` (see `public/fonts/README.md`; exception `docs/security-exceptions/0002`). No npm dependency was added.
+- The Overview page only reads existing list endpoints (latest 50 records); exact org-wide counts would need a new server aggregate (stop-and-ask).
