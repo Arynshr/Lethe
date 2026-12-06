@@ -179,14 +179,14 @@ func TestFence_StaleAndTerminal(t *testing.T) {
 	_ = d
 }
 
-func TestAppendDatasetVersion_HeadRace(t *testing.T) {
+func TestAppendDatasetVersion_ConcurrentCandidates(t *testing.T) {
 	pg := testkit.NewDB(t)
 	db := openApp(t, pg)
 	s := seedAll(t, db)
 	ctx := context.Background()
 	var ds uuid.UUID
 	_ = db.Pool().QueryRow(ctx, `SELECT dataset_id FROM dataset_versions WHERE id=$1`, s.dsv).Scan(&ds)
-	var ok, conflict atomic.Int32
+	var ok atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
@@ -200,15 +200,21 @@ func TestAppendDatasetVersion_HeadRace(t *testing.T) {
 			switch err {
 			case nil:
 				ok.Add(1)
-			case store.ErrConflict:
-				conflict.Add(1)
 			default:
 				t.Errorf("unexpected: %v", err)
 			}
 		}()
 	}
 	wg.Wait()
-	if ok.Load() != 1 || conflict.Load() != 5 {
-		t.Fatalf("ok=%d conflict=%d, want 1/5", ok.Load(), conflict.Load())
+	if ok.Load() != 6 {
+		t.Fatalf("ok=%d, want 6 candidates", ok.Load())
+	}
+	var count, distinctVersions int
+	if err := db.Pool().QueryRow(ctx, `SELECT COUNT(*), COUNT(DISTINCT version_no) FROM dataset_versions
+		WHERE dataset_id=$1 AND parent_version_id=$2 AND status='candidate'`, ds, s.dsv).Scan(&count, &distinctVersions); err != nil {
+		t.Fatal(err)
+	}
+	if count != 6 || distinctVersions != 6 {
+		t.Fatalf("candidates=%d distinct version numbers=%d, want 6/6", count, distinctVersions)
 	}
 }

@@ -272,6 +272,10 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 	g := policy.DeriveGuarantee(si.Name, si.Exact, *r.PathTaken, c.Path, true, c.ExclusionVerified)
 	mod, excl := c.Artifacts["model"], c.Artifacts["exclusion_list"]
 	candModel := s.NewID()
+	// Keep the model → dataset lock order used by OnValidate and approval.
+	if _, err := store.LockModelCurrent(ctx, q, base.ModelID); err != nil {
+		return err
+	}
 	if err := store.InsertCandidateDatasetVersion(ctx, q, spec.CandidateDataset.VersionID, ds.DatasetID, ds, spec.CandidateDataset.Key, excl.Key, excl.Checksum); err != nil {
 		return err
 	}

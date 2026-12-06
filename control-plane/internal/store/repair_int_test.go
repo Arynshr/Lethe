@@ -114,6 +114,49 @@ func TestRepair_OneActivePerModelAndTerminalStatesNeverChange(t *testing.T) {
 	}
 }
 
+func TestRepair_SiblingDatasetCandidatesShareAParentButOnlyOneCanBeAccepted(t *testing.T) {
+	pg := testkit.NewDB(t)
+	ctx := context.Background()
+	s := seedRepair(t, pg)
+	su, err := pgx.Connect(ctx, pg.SuperDSN)
+	if err != nil {
+		t.Fatal("superuser connect failed")
+	}
+	defer su.Close(ctx)
+	dataset, head := uuid.New(), uuid.New()
+	if _, err := su.Exec(ctx, `INSERT INTO datasets(id,project_id,name) VALUES ($1,$2,'sibling-test')`, dataset, s.project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := su.Exec(ctx, `INSERT INTO dataset_versions(id,dataset_id,version_no,status,uri,checksum,size_bytes)
+		VALUES ($1,$2,1,'head','datasets/sibling-test.parquet','a',2)`, head, dataset); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := su.Exec(ctx, `UPDATE datasets SET head_version_id=$2 WHERE id=$1`, dataset, head); err != nil {
+		t.Fatal(err)
+	}
+	db := openApp(t, pg)
+	parent, err := store.GetDatasetVersionFull(ctx, db.Pool(), head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := uuid.New(), uuid.New()
+	for _, candidate := range []uuid.UUID{first, second} {
+		err := db.Tx(ctx, func(q store.Q) error {
+			return store.InsertCandidateDatasetVersion(ctx, q, candidate, dataset, parent,
+				"datasets/"+candidate.String()+"/data.parquet", "models/"+candidate.String()+"/exclusion.json", "checksum")
+		})
+		if err != nil {
+			t.Fatalf("sibling candidate insert: %v", err)
+		}
+	}
+	if err := db.Tx(ctx, func(q store.Q) error { return store.PromoteDatasetCandidate(ctx, q, dataset, first) }); err != nil {
+		t.Fatalf("first candidate approval: %v", err)
+	}
+	if err := db.Tx(ctx, func(q store.Q) error { return store.PromoteDatasetCandidate(ctx, q, dataset, second) }); err == nil {
+		t.Fatal("a second accepted child of the same base must be rejected")
+	}
+}
+
 func TestRepair_ConcurrentDecisionHasOneWinner(t *testing.T) {
 	pg := testkit.NewDB(t)
 	ctx := context.Background()

@@ -169,10 +169,10 @@ func (s *Service) EligibleStrategies(ctx context.Context, version uuid.UUID, req
 		}
 		item := Eligibility{Strategy: strategy, Eligible: true, ParameterSchema: manifest.ParameterSchema}
 		switch {
-		case !strategy.Enabled:
-			item.Eligible, item.Reason = false, "disabled"
 		case strategy.MinHardware == "gpu":
 			item.Eligible, item.Reason = false, "requires_gpu"
+		case !strategy.Enabled:
+			item.Eligible, item.Reason = false, "disabled"
 		case template == "" || !contains(manifest.CompatibleTemplates, template):
 			item.Eligible, item.Reason = false, "template_incompatible"
 		case !contains(manifest.CompatibleModes, mode):

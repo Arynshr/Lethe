@@ -470,6 +470,10 @@ func GetModelVersionFull(ctx context.Context, q Q, id uuid.UUID) (ModelVersionFu
 
 // InsertCandidateDatasetVersion appends a derived candidate (same data object under its own key, cumulative exclusion list).
 func InsertCandidateDatasetVersion(ctx context.Context, q Q, id, dataset uuid.UUID, parent DatasetVersionFull, key string, exclKey, exclChecksum string) error {
+	// Serialize sibling version numbers under the dataset row lock.
+	if err := q.QueryRow(ctx, `SELECT 1 FROM datasets WHERE id=$1 FOR UPDATE`, dataset).Scan(new(int)); err != nil {
+		return mapNoRows(err)
+	}
 	var no int
 	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(version_no),0)+1 FROM dataset_versions WHERE dataset_id=$1`, dataset).Scan(&no); err != nil {
 		return err
@@ -484,6 +488,10 @@ func InsertCandidateDatasetVersion(ctx context.Context, q Q, id, dataset uuid.UU
 
 // InsertCandidateModelVersion appends a candidate model version; it becomes current only through approval (SEC-DATA-07).
 func InsertCandidateModelVersion(ctx context.Context, q Q, id, model, parent, trainedOn uuid.UUID, seq int, guarantee, path, key, checksum string) error {
+	// OnValidate already locks model before dataset; retain that order for sibling attempts.
+	if err := q.QueryRow(ctx, `SELECT 1 FROM models WHERE id=$1 FOR UPDATE`, model).Scan(new(int)); err != nil {
+		return mapNoRows(err)
+	}
 	var no int
 	if err := q.QueryRow(ctx, `SELECT COALESCE(MAX(version_no),0)+1 FROM model_versions WHERE model_id=$1`, model).Scan(&no); err != nil {
 		return err
@@ -541,7 +549,7 @@ func PromoteDatasetCandidate(ctx context.Context, q Q, dataset, candidate uuid.U
 	return err
 }
 
-// DiscardCandidates rejects a repair's candidate versions; rejection frees the one-child slot (SEC-DATA-07).
+// DiscardCandidates rejects a repair's candidate versions without changing an accepted sibling (SEC-DATA-07).
 func DiscardCandidates(ctx context.Context, q Q, r Repair) error {
 	if r.CandidateModelID != nil {
 		if _, err := q.Exec(ctx, `UPDATE model_versions SET status='rejected' WHERE id=$1 AND status IN ('candidate','pending_approval')`, *r.CandidateModelID); err != nil {

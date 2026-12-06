@@ -1,5 +1,5 @@
 {
-  "version": "1",
+  "version": "2",
   "subjects": ["base", "cand", "ref"],
   "sets": ["train", "val", "test", "forget", "retain", "holdout", "probe"],
   "metrics": {
@@ -8,6 +8,7 @@
     "macro_precision": {"minimum": 0, "maximum": 1, "direction": "higher"},
     "macro_recall": {"minimum": 0, "maximum": 1, "direction": "higher"},
     "macro_f1": {"minimum": 0, "maximum": 1, "direction": "higher"},
+    "roc_auc": {"minimum": 0, "maximum": 1, "direction": "higher"},
     "log_loss": {"minimum": 0, "maximum": 1000000, "direction": "lower"},
     "recall": {"minimum": 0, "maximum": 1, "direction": "higher"},
     "mia_advantage": {"minimum": 0, "maximum": 0.5, "direction": "lower"},
