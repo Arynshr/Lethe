@@ -2,6 +2,7 @@ package repair
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 
 	"github.com/google/uuid"
@@ -68,12 +69,16 @@ func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) e
 		if err := store.TransitionRepair(ctx, q, id, policy.StPendingApproval, policy.StCompleted, store.RepairPatch{ApprovedBy: &a.ID}); err != nil {
 			return err
 		}
+		var snapshotSum []byte
 		switch r.Type {
 		case "forget":
 			if err := store.PromoteDatasetCandidate(ctx, q, dsv.DatasetID, *r.CandidateDatasetID); err != nil {
 				return err
 			}
 			if err := store.PromoteModelVersion(ctx, q, r.TargetModelID, *r.CandidateModelID, "pending_approval"); err != nil {
+				return err
+			}
+			if snapshotSum, err = s.recordSnapshot(ctx, q, id); err != nil {
 				return err
 			}
 		case "rollback", "drift":
@@ -88,7 +93,8 @@ func (s *Service) Approve(ctx context.Context, a registry.Actor, id uuid.UUID) e
 			return s.audit(ctx, q, a, audit.RollbackApplied, id, nil)
 		}
 		return s.audit(ctx, q, a, audit.ForgetApplied, id, map[string]any{"guarantee": *r.Guarantee, "path_taken": deref(r.PathTaken),
-			"forgotten": derefInt(r.Forgotten), "unknown": derefInt(r.Unknown), "already_forgotten": derefInt(r.AlreadyForgotten)})
+			"forgotten": derefInt(r.Forgotten), "unknown": derefInt(r.Unknown), "already_forgotten": derefInt(r.AlreadyForgotten),
+			"evidence_sha256": hex.EncodeToString(snapshotSum)})
 	})
 }
 

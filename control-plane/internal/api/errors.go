@@ -79,6 +79,8 @@ func classify(err error) string {
 		return "payload_too_large"
 	case errors.Is(err, store.ErrNotFound):
 		return "not_found"
+	case errors.Is(err, store.ErrCorrupt):
+		return "artifact_corrupt"
 	case errors.Is(err, workerapi.ErrStaleAttempt):
 		return "stale_attempt"
 	case errors.Is(err, workerapi.ErrInvalidResult):

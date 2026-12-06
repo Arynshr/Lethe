@@ -79,7 +79,7 @@ var allowed = map[string][]string{
 	// Counts and enums only: never sample IDs, reasons or emails (SEC-LOG-07, SEC-DATA-10).
 	RepairCreate: {"type", "required_guarantee", "id_count", "backend_type"}, RepairCancel: {"from"}, RepairApprove: {"type"},
 	RepairReject: {}, RepairInfeasible: {"code"}, RepairFailed: {"code"}, RepairEvaluated: {},
-	PlanDenied: {"code", "attempt"}, ForgetApplied: {"guarantee", "path_taken", "forgotten", "unknown", "already_forgotten"},
+	PlanDenied: {"code", "attempt"}, ForgetApplied: {"guarantee", "path_taken", "forgotten", "unknown", "already_forgotten", "evidence_sha256"},
 	RollbackApplied: {}, ModelPromote: {}, PolicyIndeterminate: {"reason"},
 	DriftSubmit: {"backend_type"}, DriftDetected: {"triggered", "repair"},
 	DatasetValidationCompleted:  {"status", "row_count", "error_count"},

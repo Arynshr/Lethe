@@ -120,10 +120,15 @@ http GET "/v1/repair-requests/$RID/evidence" "$OP"; expect 200 "evidence report"
 [ "$(echo "$BODY" | py "'source data not purged' in d['statement'] and bool(d['reference']['status'])")" = True ] || fail "evidence report incomplete"
 for bad in erased compliant "$CANARY"; do echo "$BODY" | grep -qi -- "$bad" && fail "evidence contains forbidden text"; done; ok "evidence allowlisted, wording and ID-canary clean"
 
+http GET "/v1/repair-requests/$RID/evidence/snapshot" "$OP"; expect 404 "no evidence snapshot before approval"
 http POST "/v1/repair-requests/$RID/approve" "$ADA" '{}'
 case "$CODE" in 403|409) ok "self-approval refused → $CODE";; *) fail "self-approval must be refused, got $CODE";; esac
 http POST "/v1/repair-requests/$RID/approve" "$ADB" '{}'; expect 204 "different admin approved"
 http GET "/v1/models/$MODEL" "$OP"; [ "$(echo "$BODY" | py "d['current_version_id']")" = "$CAND" ] || fail "candidate not current"; ok "candidate atomically promoted"
+http GET "/v1/repair-requests/$RID/evidence/snapshot" "$OP"; expect 200 "evidence snapshot frozen at approval"
+SNAPSHA=$(echo "$BODY" | py "d['sha256']")
+[ "$(echo "$BODY" | py "len(d['sha256'])==64 and d['snapshot']['snapshot']['version']=='1' and d['snapshot']['repair']['status']=='completed' and 'source data not purged' in d['snapshot']['statement']")" = True ] || fail "snapshot content invalid"
+for bad in erased compliant "$CANARY"; do echo "$BODY" | grep -qi -- "$bad" && fail "snapshot contains forbidden text"; done; ok "snapshot allowlisted, wording and ID-canary clean"
 http POST "/v1/repair-requests/$RID/approve" "$ADB" '{}'; [ "$CODE" = 409 ] || fail "replayed approve must be 409, got $CODE"; ok "replayed approve → 409"
 
 # S5 (spec §12): a separate clean model supplies enough train rows for a narrow
@@ -160,7 +165,9 @@ http GET "/v1/repair-requests/$CID/evidence" "$OP"; expect 200 "S5 evidence read
 [ "$(echo "$BODY" | py "d['forget_set']['in_train'] == 6000")" = True ] || fail "S5 is vacuous: clean IDs must be in train"
 ok "S5: unjustified statistical request → infeasible (no_detectable_influence), no strategy ran"
 
+http GET "/v1/repair-requests/$RID/evidence/snapshot" "$OP"; [ "$(echo "$BODY" | py "d['sha256']")" = "$SNAPSHA" ] || fail "snapshot changed after replayed approval"; ok "snapshot immutable across replay"
 http GET "/v1/audit-logs?limit=200" "$ADA"; expect 200 "audit log"
+echo "$BODY" | grep -q "$SNAPSHA" || fail "forget_applied audit does not carry the snapshot digest"; ok "audit carries snapshot digest"
 for a in dataset_validation_completed baseline_evaluation_completed influence_precheck_completed candidate_evaluation_completed repair_approve forget_applied; do
   echo "$BODY" | grep -q "$a" || fail "audit action missing: $a"; done; ok "audit trail complete"
 grep -q -- "$CANARY" "$W/server.log" "$W/worker.log" && fail "sample-ID canary leaked into logs"; ok "sample-ID canary absent from server and worker logs"

@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,6 +152,20 @@ func (a *app) getRepairEvidence(c *fiber.Ctx) error {
 		return err
 	}
 	return c.JSON(report)
+}
+
+func (a *app) getRepairEvidenceSnapshot(c *fiber.Ctx) error {
+	id, err := pathID(c, "id")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	snapshot, sum, err := a.Repair.Snapshot(ctx, actor(c), id)
+	if err != nil {
+		return err
+	}
+	return c.JSON(fiber.Map{"repair_id": id, "sha256": hex.EncodeToString(sum), "snapshot": snapshot})
 }
 
 func (a *app) listRepairs(c *fiber.Ctx) error {

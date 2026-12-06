@@ -24,7 +24,12 @@ func (s *Service) Evidence(ctx context.Context, a registry.Actor, id uuid.UUID) 
 	if !a.AtLeast("operator") {
 		return nil, registry.ErrForbidden
 	}
-	chain, err := store.RepairChain(ctx, s.DB.Pool(), id)
+	return s.buildEvidence(ctx, s.DB.Pool(), id)
+}
+
+// buildEvidence reads through q so approval snapshots the rows visible in its transaction.
+func (s *Service) buildEvidence(ctx context.Context, q store.Q, id uuid.UUID) (map[string]any, error) {
+	chain, err := store.RepairChain(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -35,22 +40,22 @@ func (s *Service) Evidence(ctx context.Context, a registry.Actor, id uuid.UUID) 
 			break
 		}
 	}
-	model, err := store.GetModel(ctx, s.DB.Pool(), selected.TargetModelID)
+	model, err := store.GetModel(ctx, q, selected.TargetModelID)
 	if err != nil {
 		return nil, err
 	}
 	precheckID := chain[0].ID
-	precheck, err := store.RepairMetricsByKind(ctx, s.DB.Pool(), precheckID, "influence_precheck")
+	precheck, err := store.RepairMetricsByKind(ctx, q, precheckID, "influence_precheck")
 	if err != nil {
 		return nil, err
 	}
-	candidate, err := store.RepairMetricsByKind(ctx, s.DB.Pool(), id, "candidate")
+	candidate, err := store.RepairMetricsByKind(ctx, q, id, "candidate")
 	if err != nil {
 		return nil, err
 	}
-	profileRaw, seed, err := store.RepairEvaluationProfile(ctx, s.DB.Pool(), id)
+	profileRaw, seed, err := store.RepairEvaluationProfile(ctx, q, id)
 	if err != nil && selected.RetryOf != nil {
-		profileRaw, seed, err = store.RepairEvaluationProfile(ctx, s.DB.Pool(), precheckID)
+		profileRaw, seed, err = store.RepairEvaluationProfile(ctx, q, precheckID)
 	}
 	if err != nil {
 		return nil, err
@@ -62,7 +67,7 @@ func (s *Service) Evidence(ctx context.Context, a registry.Actor, id uuid.UUID) 
 	profile["evaluation_seed"] = seed
 	var validation any
 	if selected.BaseDatasetVersionID != nil {
-		dataset, err := store.GetDatasetVersion(ctx, s.DB.Pool(), *selected.BaseDatasetVersionID)
+		dataset, err := store.GetDatasetVersion(ctx, q, *selected.BaseDatasetVersionID)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +78,7 @@ func (s *Service) Evidence(ctx context.Context, a registry.Actor, id uuid.UUID) 
 		entry := map[string]any{"id": item.ID, "attempt_no": item.AttemptNo, "status": item.Status,
 			"guarantee": item.Guarantee, "candidate_model_version_id": item.CandidateModelID}
 		if item.StrategyID != nil {
-			name, version, err := store.StrategyIdentity(ctx, s.DB.Pool(), *item.StrategyID)
+			name, version, err := store.StrategyIdentity(ctx, q, *item.StrategyID)
 			if err != nil {
 				return nil, err
 			}

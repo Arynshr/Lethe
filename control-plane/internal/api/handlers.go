@@ -72,6 +72,7 @@ func (a *app) routeTable() []Route {
 		u("GET", "/v1/repair-requests", "viewer", 0, a.listRepairs),
 		u("GET", "/v1/repair-requests/:id", "viewer", 0, a.getRepair),
 		u("GET", "/v1/repair-requests/:id/evidence", "operator", 0, a.getRepairEvidence),
+		u("GET", "/v1/repair-requests/:id/evidence/snapshot", "operator", 0, a.getRepairEvidenceSnapshot),
 		u("POST", "/v1/repair-requests/:id/approve", "admin", capSmall, a.approveRepair),
 		u("POST", "/v1/repair-requests/:id/reject", "admin", capSmall, a.rejectRepair),
 		u("POST", "/v1/repair-requests/:id/cancel", "operator", capSmall, a.cancelRepair),
