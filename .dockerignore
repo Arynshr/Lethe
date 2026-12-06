@@ -2,3 +2,26 @@
 !.env.example
 .git
 .data
+
+# Local dependency installations and generated caches must be rebuilt in the image.
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.egg-info
+**/.pytest_cache
+**/.ruff_cache
+**/.hypothesis
+**/.mypy_cache
+**/.vite
+
+# Development and demo material is not part of either production runtime.
+demo-assets
+lethe-pitch
+.github
+.agents
+.codex
+frontend/test-results
+frontend/playwright-report
+frontend/blob-report
+
+# The Go API embeds frontend/dist; keep it in the context.

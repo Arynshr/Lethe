@@ -38,6 +38,8 @@ jobs:
           test -z "$(find frontend/dist -type f -name '*.map' -print -quit)"
           ! grep -RIE '(BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|REPLACE_ME)' frontend/dist
       - run: make fuzz-smoke
+      - name: Evidence-first MVP exit demo (real server + worker)
+        run: make demo-evidence
       - name: Stop services
         if: always()
         run: test ! -f .env || make down
