@@ -53,7 +53,7 @@ class TrainSpec(_Wire):
 
 
 class TemplateRef(_Wire):
-    name: Literal["logreg_softmax", "mlp_small"]
+    name: Literal["logreg_softmax", "mlp_small", "gaussian_nb"]
     version: Literal["1"]
 
 

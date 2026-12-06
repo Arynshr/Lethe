@@ -8,7 +8,7 @@ from safetensors.numpy import load
 
 from lethe_worker.datareader import Rows
 from lethe_worker.errors import InvalidResultError
-from lethe_worker.statistics import classification_values, percentile_interval
+from lethe_worker.statistics import classification_statistics, classification_values, percentile_interval
 from lethe_worker.templates import Params, probabilities, train
 
 MAX_MIA_SAMPLES = 2000
@@ -43,8 +43,14 @@ class _Model:
             t = load(data)
         except Exception as e:  # noqa: BLE001
             raise InvalidResultError("model is not valid safetensors") from e
+        self._delegate: bytes | None = None
         if set(t) != {"coef", "intercept", "classes"}:
-            raise InvalidResultError("model tensors invalid")
+            # Single-model templates (MLP, Gaussian NB) are scored by template code; unknown layouts fail closed.
+            cls = t.get("classes")
+            if cls is None or cls.dtype != np.int64:
+                raise InvalidResultError("model tensors invalid")
+            self._delegate, self.classes = data, cls
+            return
         coef, icpt, cls = t["coef"], t["intercept"], t["classes"]
         if coef.ndim == 2:  # platform train.v1 model: one shard
             coef, icpt = coef[None], icpt[None]
@@ -58,6 +64,8 @@ class _Model:
         self.coef, self.icpt, self.classes = coef, icpt, cls
 
     def probs(self, x: np.ndarray) -> np.ndarray:
+        if self._delegate is not None:
+            return probabilities(self._delegate, x)
         if x.shape[1] != self.coef.shape[2]:
             raise InvalidResultError("model/dataset feature mismatch")
         s = np.mean([x @ c.T + b for c, b in zip(self.coef, self.icpt, strict=True)], axis=0)
@@ -120,15 +128,21 @@ def baseline(
     """Frozen val/test evidence. Only aggregate point/CI/n values leave the worker."""
     result: dict[str, float] = {}
     for set_index, (set_name, rows) in enumerate(sorted(sets.items())):
-        values = classification_values(probabilities(model, rows.x), rows.y)
-        for metric_index, (metric, per_sample) in enumerate(sorted(values.items())):
-            point, low, high, n = percentile_interval(
-                per_sample,
-                lambda sample: float(np.mean(sample)),
-                seed=seed + set_index * 100 + metric_index,
-                samples=bootstrap_b,
-                confidence=confidence,
-            )
+        statistics = classification_statistics(probabilities(model, rows.x), rows.y)
+        indices = np.arange(len(rows.y))
+        for metric_index, (metric, statistic) in enumerate(sorted(statistics.items())):
+            try:
+                point, low, high, n = percentile_interval(
+                    indices,
+                    statistic,
+                    seed=seed + set_index * 100 + metric_index,
+                    samples=bootstrap_b,
+                    confidence=confidence,
+                )
+            except ValueError:
+                if metric == "roc_auc":  # undefined (e.g. one class present): omitted, never reported as a pass
+                    continue
+                raise
             prefix = f"base.{set_name}.{metric}"
             result.update({prefix: point, f"{prefix}.ci_low": low, f"{prefix}.ci_high": high, f"{prefix}.n": float(n)})
     return result

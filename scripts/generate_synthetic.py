@@ -47,6 +47,7 @@ def generate(path: Path, manifest: Path, *, seed: int, rows: int, poison_fractio
                 "seed": seed,
                 "label_flip_ids": ids[label_flip].tolist(),
                 "backdoor_ids": ids[backdoor].tolist(),
+                "train_clean_ids": ids[(split == "train") & ~np.isin(np.arange(rows), poisoned)].tolist(),
                 "backdoor_probe": {"feature_indices": [0, 1], "values": [6.0, 6.0], "target_class": 1},
             },
             separators=(",", ":"),

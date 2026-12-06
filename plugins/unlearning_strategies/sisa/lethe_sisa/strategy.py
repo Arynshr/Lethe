@@ -14,7 +14,8 @@ from importlib import resources
 from typing import Any, cast
 
 import numpy as np
-from safetensors.numpy import load, save
+from safetensors.numpy import load
+from lethe_sisa.serialization import canonical_save
 
 MAX_ROWS = 1_000_000
 MAX_COLS = 1024
@@ -88,7 +89,7 @@ def fit_shard(
 def pack_state(
     coefs: list[np.ndarray], intercepts: list[np.ndarray], classes: np.ndarray, meta: dict[str, str] | None = None
 ) -> bytes:
-    data = save(
+    data = canonical_save(
         {
             "coef": np.ascontiguousarray(np.stack(coefs), dtype=np.float32),
             "intercept": np.ascontiguousarray(np.stack(intercepts), dtype=np.float32),
@@ -217,7 +218,7 @@ def fit_mlp_shard(
 def pack_mlp(models: list[dict[str, np.ndarray]], classes: np.ndarray, meta: dict[str, str]) -> bytes:
     tensors = {name: np.stack([model[name] for model in models]) for name in ("w1", "b1", "w2", "b2")}
     tensors["classes"] = np.ascontiguousarray(classes, dtype=np.int64)
-    return save({name: np.ascontiguousarray(value) for name, value in tensors.items()}, metadata=meta)
+    return canonical_save({name: np.ascontiguousarray(value) for name, value in tensors.items()}, metadata=meta)
 
 
 def predict_mlp(models: list[dict[str, np.ndarray]], classes: np.ndarray, x: np.ndarray) -> np.ndarray:

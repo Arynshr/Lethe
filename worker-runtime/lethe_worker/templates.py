@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from safetensors.numpy import load, save
+from safetensors.numpy import load
 
+from lethe_worker import naive_bayes
 from lethe_worker.errors import InvalidResultError
+from lethe_worker.serialization import canonical_save
 
-TemplateName = Literal["logreg_softmax", "mlp_small"]
+TemplateName = Literal["logreg_softmax", "mlp_small", "gaussian_nb"]
 MAX_FEATURES = 128
 MAX_CLASSES = 20
 
@@ -27,6 +29,8 @@ class Params:
     def validate(self, template: TemplateName, n_features: int, n_classes: int) -> None:
         count = (n_features + 1) * n_classes
         cap = 4_000
+        if template == "gaussian_nb":
+            count, cap = n_classes * (2 * n_features + 1), 5_200
         if template == "mlp_small":
             count = (n_features + 1) * self.hidden_units + (self.hidden_units + 1) * n_classes
             cap = 20_000
@@ -68,13 +72,14 @@ def train(template: TemplateName, x: np.ndarray, y: np.ndarray, params: Params) 
     params.validate(template, x.shape[1], len(classes))
     rng = np.random.default_rng(params.seed)
     xf = np.ascontiguousarray(x, dtype=np.float64)
-    tensors = (
-        _train_logreg(xf, yi, len(classes), params, rng)
-        if template == "logreg_softmax"
-        else _train_mlp(xf, yi, len(classes), params, rng)
-    )
+    if template == "gaussian_nb":
+        tensors = naive_bayes.fit(xf, yi, len(classes))
+    elif template == "logreg_softmax":
+        tensors = _train_logreg(xf, yi, len(classes), params, rng)
+    else:
+        tensors = _train_mlp(xf, yi, len(classes), params, rng)
     tensors["classes"] = classes
-    model = save(
+    model = canonical_save(
         {k: np.ascontiguousarray(v) for k, v in tensors.items()},
         metadata={"template": template, "version": "1"},
     )
@@ -142,6 +147,8 @@ def probabilities(model: bytes, x: np.ndarray) -> np.ndarray:
     xf = np.asarray(x, dtype=np.float64)
     if not np.isfinite(xf).all():
         raise InvalidResultError("model input is not finite")
+    if frozenset(tensors) == naive_bayes.KEYS:
+        return naive_bayes.probabilities({k: np.asarray(v, dtype=np.float64) for k, v in tensors.items()}, xf)
     if set(tensors) == {"coef", "intercept", "classes"}:
         coef, intercept = tensors["coef"], tensors["intercept"]
         if coef.ndim == 3:

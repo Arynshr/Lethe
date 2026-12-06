@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from safetensors.numpy import load, save
+from safetensors.numpy import load
+from lethe_unlearning_numpy.serialization import canonical_save
 
 
 class ModelInputError(ValueError):
@@ -99,4 +100,4 @@ class Model:
             name: np.ascontiguousarray(value, dtype=np.int64 if name == "classes" else np.float32)
             for name, value in self.tensors.items()
         }
-        return save(arrays, metadata={"template": self.kind, "version": "1"})
+        return canonical_save(arrays, metadata={"template": self.kind, "version": "1"})
