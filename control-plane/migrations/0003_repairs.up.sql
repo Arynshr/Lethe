@@ -36,7 +36,7 @@ CREATE TABLE repair_requests (
     (type = 'rollback' AND rollback_to_version_id IS NOT NULL) OR
     (type = 'drift'    AND drift_event_id IS NOT NULL))
 );
--- One live repair per model: candidates fork the version chains, so a second concurrent repair would race (409).
+-- One live root repair per model; linked attempt siblings are allowed by migration 0006.
 CREATE UNIQUE INDEX repair_requests_one_active_per_model_uq ON repair_requests (target_model_id)
   WHERE status IN ('pending','strategy_selected','running','evaluating','pending_approval');
 CREATE INDEX repair_requests_created_idx ON repair_requests (created_at, id);
