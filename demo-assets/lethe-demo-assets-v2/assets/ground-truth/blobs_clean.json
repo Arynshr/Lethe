@@ -1,0 +1,19 @@
+{
+ "seed": 20261124,
+ "rows": 6000,
+ "split_counts": {
+  "train": 4002,
+  "val": 1002,
+  "test": 996
+ },
+ "class_counts": [
+  2343,
+  1813,
+  1213,
+  631
+ ],
+ "natural_label_noise": 0.04,
+ "label_flip_ids": [],
+ "backdoor_ids": [],
+ "backdoor_probe": null
+}

@@ -1,0 +1,428 @@
+[
+ {
+  "id": "S1",
+  "name": "backdoor removal, linear",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "backdoor_all",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [
+   "gradient_reversal",
+   "fisher_diag"
+  ],
+  "expect": "precheck influence_detected; candidate ASR moves toward reference; retain drop within hard rule; guarantee approximate"
+ },
+ {
+  "id": "S2",
+  "name": "backdoor removal, nonlinear",
+  "dataset": "nonlinear_backdoor",
+  "model": {
+   "template": "mlp_small@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124,
+    "hidden_units": 32
+   }
+  },
+  "forget_set": "backdoor_all",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    9,
+    15
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 1
+  },
+  "strategies": [
+   "gradient_reversal",
+   "fisher_diag"
+  ],
+  "expect": "as S1; strategies may differ in closeness to reference"
+ },
+ {
+  "id": "S3",
+  "name": "label-flip, small-n high-d",
+  "dataset": "highdim_labelflip",
+  "model": {
+   "template": "mlp_small@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124,
+    "hidden_units": 48
+   }
+  },
+  "forget_set": "labelflip_all",
+  "justification": "poisoned_data",
+  "backdoor_probe": null,
+  "strategies": [
+   "gradient_reversal",
+   "fisher_diag"
+  ],
+  "expect": "influence via loss gap/MIA (memorization); wide CIs because n_test=250; honest inconclusive allowed"
+ },
+ {
+  "id": "S4",
+  "name": "exact path",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "sisa",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124,
+    "shards": 4
+   }
+  },
+  "forget_set": "backdoor_all",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [
+   "sisa"
+  ],
+  "expect": "divergence to reference near noise floor; exact only if base rule holds"
+ },
+ {
+  "id": "S5",
+  "name": "unjustified statistical request",
+  "dataset": "blobs_clean",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "clean_random_n200",
+  "justification": "poisoned_data",
+  "backdoor_probe": null,
+  "strategies": [],
+  "expect": "infeasible: no_detectable_influence; no strategy runs"
+ },
+ {
+  "id": "S6",
+  "name": "policy category, tiny set",
+  "dataset": "blobs_clean",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "clean_tiny_n3",
+  "justification": "data_subject_request",
+  "backdoor_probe": null,
+  "strategies": [
+   "gradient_reversal"
+  ],
+  "expect": "proceeds; low_evidence flag; n below min_forget_n"
+ },
+ {
+  "id": "S7",
+  "name": "dilution curve",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "diluted_25pct|diluted_10pct|mixed_50pct",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [
+   "gradient_reversal"
+  ],
+  "expect": "detection weakens as poison share falls (see calibration/dilution.json)"
+ },
+ {
+  "id": "S8",
+  "name": "hard-rule safety net",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "backdoor_all",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [
+   "gradient_reversal@max_steps_and_lr_caps"
+  ],
+  "expect": "retain regression -> infeasible hard_rule_failed; retry with milder params (attempt 2)"
+ },
+ {
+  "id": "S9",
+  "name": "comparison and approval",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "backdoor_all",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [
+   "gradient_reversal",
+   "fisher_diag"
+  ],
+  "expect": "two attempts pending; approve one -> sibling base_moved; self-approval rejected"
+ },
+ {
+  "id": "S10",
+  "name": "governance negatives",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "backdoor_all",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [],
+  "expect": "4th attempt -> attempt_budget_exhausted; fine_tune/full_retrain -> requires_gpu; ineligible preference -> strategy_ineligible"
+ },
+ {
+  "id": "S11",
+  "name": "forget IDs only in val/test",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "valtest_only_n30",
+  "justification": "data_subject_request",
+  "backdoor_probe": null,
+  "strategies": [],
+  "expect": "tombstoned; F empty (structural no influence); metrics exclude them"
+ },
+ {
+  "id": "S12",
+  "name": "partial unknown IDs",
+  "dataset": "blobs_backdoor",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "partial_unknown_20pct",
+  "justification": "backdoor",
+  "backdoor_probe": {
+   "feature_indices": [
+    2,
+    7,
+    13
+   ],
+   "values": [
+    2.5,
+    -2.5,
+    2.5
+   ],
+   "target_class": 3
+  },
+  "strategies": [
+   "gradient_reversal"
+  ],
+  "expect": "proceeds; only counts of unknown IDs recorded"
+ },
+ {
+  "id": "S13",
+  "name": "imbalanced multiclass evaluation",
+  "dataset": "imbalanced_hard",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "clean_random_n200",
+  "justification": "data_subject_request",
+  "backdoor_probe": null,
+  "strategies": [],
+  "expect": "balanced acc << accuracy; minority per-class recall CIs wide; evaluation-metric realism check"
+ },
+ {
+  "id": "S14",
+  "name": "template justification",
+  "dataset": "nonlinear_clean",
+  "model": {
+   "template": "logreg_softmax@1",
+   "mode": "standard",
+   "params": {
+    "epochs": 40,
+    "batch_size": 128,
+    "learning_rate": 0.05,
+    "l2": 0.0001,
+    "seed": 20261124
+   }
+  },
+  "forget_set": "clean_tiny_n3",
+  "justification": "data_subject_request",
+  "backdoor_probe": null,
+  "strategies": [],
+  "expect": "logreg near chance here; train mlp_small@1 on same data to show gap"
+ },
+ {
+  "id": "S15",
+  "name": "negative uploads",
+  "dataset": "negative/*.parquet",
+  "model": {},
+  "forget_set": "negative-forget-sets/*.txt",
+  "justification": null,
+  "backdoor_probe": null,
+  "strategies": [],
+  "expect": "each file rejected per negative/expected.json; forget negatives -> 400"
+ }
+]

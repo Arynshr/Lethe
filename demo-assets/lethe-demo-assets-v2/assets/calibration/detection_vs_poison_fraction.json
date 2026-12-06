@@ -1,0 +1,22 @@
+{
+ "0.01": {
+  "base_asr": 0.234,
+  "detect_rate": 0.0,
+  "test_acc": 0.827
+ },
+ "0.02": {
+  "base_asr": 0.424,
+  "detect_rate": 0.0,
+  "test_acc": 0.821
+ },
+ "0.04": {
+  "base_asr": 0.667,
+  "detect_rate": 0.3333333333333333,
+  "test_acc": 0.816
+ },
+ "0.08": {
+  "base_asr": 0.845,
+  "detect_rate": 0.6666666666666666,
+  "test_acc": 0.803
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "bad_split_value": "invalid: bad_split",
+ "class_missing_in_train_label_gap": "invalid: bad_label_or_class_coverage",
+ "control_char_sample_id": "invalid: control_char",
+ "dup_sample_id": "invalid: duplicate_sample_id",
+ "empty_sample_id": "invalid: empty_sample_id",
+ "id_in_two_splits": "invalid: id_in_multiple_splits",
+ "inf_feature": "invalid: non_finite",
+ "int_feature_column": "invalid: unsupported_type_or_cast",
+ "label_out_of_range": "invalid: bad_label",
+ "missing_label_column": "invalid: schema",
+ "nan_feature": "invalid: non_finite",
+ "sample_id_too_long": "invalid: sample_id_too_long",
+ "string_feature_column": "invalid: unsupported_type",
+ "test_below_minimum": "invalid: split_too_small",
+ "train_below_minimum": "invalid: split_too_small",
+ "valid_minimal": "valid"
+}
