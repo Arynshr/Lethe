@@ -227,10 +227,14 @@ func serve(log *slog.Logger, cfg config.Config) int {
 	}
 	sched := &scheduler.Pull{Limit: cfg.AdmissionLimit, MaxRuntime: cfg.MaxRuntimeMs, SeenWithin: 5 * time.Minute}
 	agg := audit.NewAggregator(time.Minute, time.Now)
+	referenceSeeds := cfg.Evaluation.ReferenceSeeds
+	if referenceSeeds <= 1 {
+		referenceSeeds = 0 // omitted on the wire: the single-reference default needs no field
+	}
 	profile := queue.EvaluationProfile{ID: cfg.Evaluation.ID, Version: cfg.Evaluation.Version, MinForgetN: cfg.Evaluation.MinForgetN,
 		BootstrapB: cfg.Evaluation.BootstrapB, Confidence: cfg.Evaluation.Confidence, RetainSample: cfg.Evaluation.RetainSample,
 		LossMargin: cfg.Evaluation.LossMargin, MIAMargin: cfg.Evaluation.MIAMargin, ASRFloor: cfg.Evaluation.ASRFloor,
-		RetainDropMax: cfg.Evaluation.RetainDropMax}
+		RetainDropMax: cfg.Evaluation.RetainDropMax, ReferenceSeeds: referenceSeeds}
 	rs := &repair.Service{DB: db, FS: fs, Sched: sched, Thresholds: policy.DefaultThresholds(), NewID: uuid.New, Profile: profile,
 		MaxDriftBytes: cfg.MaxUploadBytes, MinUpRate: 1024}
 	ui, err := frontend.FS()

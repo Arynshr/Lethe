@@ -134,6 +134,8 @@ type EvaluationProfile struct {
 	MIAMargin     float64 `json:"mia_margin"`
 	ASRFloor      float64 `json:"asr_floor"`
 	RetainDropMax float64 `json:"retain_drop_max"`
+	// ReferenceSeeds > 1 runs that many reference retrains (ADR-0012). Omitted when 1 so older workers (strict schema) keep working.
+	ReferenceSeeds int `json:"reference_seeds,omitempty"`
 }
 
 // BackdoorProbe is declarative bounded probe data; it never selects code.

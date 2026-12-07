@@ -188,7 +188,7 @@ See the [Make command contract](docs/make-commands.md) for prerequisites, side e
 | `plugins/unlearning_strategies/` | Versioned strategy packages and immutable manifests. |
 | `contracts/` | Shared wire schemas, enums, model templates, metric catalogue, and error codes. |
 | `frontend/` | React/Vite SPA embedded into the Go binary for release builds. |
-| `configs/` | Non-secret environment profiles and evaluation thresholds. |
+| `configs/` | Non-secret example profiles; the running control plane currently uses Go defaults and validated environment settings for evaluation. |
 | `deploy/` | Local deployment definitions and operational notes. |
 | `scripts/` | Setup, verification, synthetic-data, and end-to-end demo tooling. |
 

@@ -116,6 +116,7 @@ RID=$(echo "$BODY" | py "d['id']")
 wait_for "repair reaches pending_approval" 900 "/v1/repair-requests/$RID" "$ADA" "d['status']=='pending_approval'"
 CAND=$(echo "$BODY" | py "d['candidate_model_version_id']")
 http GET "/v1/repair-requests/$RID/evidence" "$OP"; expect 200 "evidence report"
+[ "$(echo "$BODY" | py "d['profile'].get('reference_seeds', 1)")" = "${LETHE_REFERENCE_SEEDS:-1}" ] || fail "evidence profile did not freeze the configured reference seed count"
 [ "$(echo "$BODY" | py "d['influence_precheck']['outcome'] in ('influence_detected','inconclusive')")" = True ] || fail "planted backdoor pre-check outcome is wrong"
 [ "$(echo "$BODY" | py "'source data not purged' in d['statement'] and bool(d['reference']['status'])")" = True ] || fail "evidence report incomplete"
 for bad in erased compliant "$CANARY"; do echo "$BODY" | grep -qi -- "$bad" && fail "evidence contains forbidden text"; done; ok "evidence allowlisted, wording and ID-canary clean"

@@ -54,6 +54,7 @@ type Config struct {
 type EvaluationProfile struct {
 	ID, Version                          string
 	MinForgetN, BootstrapB, RetainSample int
+	ReferenceSeeds                       int
 	Confidence, LossMargin, MIAMargin    float64
 	ASRFloor, RetainDropMax              float64
 }
@@ -80,7 +81,7 @@ func Load(getenv func(string) string) (Config, error) {
 		SweepInterval:  15 * time.Second,
 		MaxRuntimeMs:   map[string]int{"train": 600000, "unlearn": 3600000, "evaluate": 600000, "drift_check": 600000},
 		Evaluation: EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000,
-			RetainSample: 5000, Confidence: .95, LossMargin: .02, MIAMargin: .02, ASRFloor: .10, RetainDropMax: .02},
+			RetainSample: 5000, Confidence: .95, LossMargin: .02, MIAMargin: .02, ASRFloor: .10, RetainDropMax: .02, ReferenceSeeds: 1},
 	}
 	if v := getenv("TRUSTED_PROXIES"); v != "" {
 		for _, p := range strings.Split(v, ",") {
@@ -111,6 +112,14 @@ func Load(getenv func(string) string) (Config, error) {
 			errs = append(errs, errors.New("LETHE_ADMISSION_LIMIT must be 1..1000"))
 		} else {
 			c.AdmissionLimit = n
+		}
+	}
+	if v := getenv("LETHE_REFERENCE_SEEDS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 5 {
+			errs = append(errs, errors.New("LETHE_REFERENCE_SEEDS must be 1..5"))
+		} else {
+			c.Evaluation.ReferenceSeeds = n
 		}
 	}
 	if v := getenv("LETHE_MAX_UPLOAD_BYTES"); v != "" {

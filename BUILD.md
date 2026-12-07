@@ -245,6 +245,7 @@ The two WOFF2 files and their OFL licences are tracked in `frontend/public/fonts
 | `make fuzz-smoke` | Run the bounded API/store/worker adversarial test subset. |
 | `make supply-chain-check` | Validate pins and required lockfiles. |
 | `make check` | Run supply-chain, format, lint, unit, integration, and build gates. Requires PostgreSQL. |
+| `make demo-evidence` | Run the evidence-first real-server/real-worker API flow. Set `LETHE_REFERENCE_SEEDS=3` to exercise three reference retrains per candidate evaluation. |
 | `make demo` | Run the normal real-server/real-worker API flow. |
 | `make demo-fault` | Exercise worker death, lease reclaim, checkpoint resume, and zombie rejection. |
 | `make demo-phase2` | Exercise evidence, repair, separation-of-duties approval, and promotion. |
@@ -255,6 +256,8 @@ The two WOFF2 files and their OFL licences are tracked in `frontend/public/fonts
 | `make reset` | Destructively remove Compose volumes and `.data/` after confirmation; preserves `.env`. |
 
 For detailed command ownership and side effects, see `docs/make-commands.md`.
+
+`LETHE_REFERENCE_SEEDS` accepts 1–5 and defaults to 1. The control plane freezes it into evaluation jobs; values above 1 require updated workers. The default is omitted from the wire so older workers retain the single-reference behavior.
 
 ## 9. Recommended verification workflows
 
