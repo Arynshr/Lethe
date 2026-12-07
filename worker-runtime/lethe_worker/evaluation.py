@@ -3,15 +3,19 @@ loss-threshold membership-inference signal"""
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 from safetensors.numpy import load
 
 from lethe_worker.datareader import Rows
 from lethe_worker.errors import InvalidResultError
+from lethe_worker.reference_cache import REFERENCE_CACHE
 from lethe_worker.statistics import classification_statistics, classification_values, percentile_interval
 from lethe_worker.templates import Params, probabilities, train
 
 MAX_MIA_SAMPLES = 2000
+MAX_REFERENCE_SEEDS = 5
 
 # Mirror of contracts/enums.json `eval_metrics` (name → (min, max, integer)); a drift test keeps them identical. The
 # control plane re-checks every value server-side and fails the job on any violation (lethe.md §10).
@@ -242,6 +246,36 @@ def influence_precheck(
     return result
 
 
+def _is_reference_metric(name: str) -> bool:
+    return name.startswith(("ref.", "gap."))
+
+
+def _metric_base(name: str) -> str:
+    for suffix in (".ci_low", ".ci_high", ".n"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def aggregate_reference_runs(runs: list[dict[str, float]]) -> dict[str, float]:
+    """Combine per-seed results. Metrics that do not involve the reference are identical across runs and kept as is.
+
+    Reference-dependent metrics (ref.*, gap.*) report the mean of the per-seed points and the ENVELOPE of the per-seed
+    intervals (min low, max high): conservative, so seed disagreement widens the interval and the server's rule states
+    turn to warning/unavailable rather than pass (ADR-0012).
+    """
+    first = runs[0]
+    if any(set(run) != set(first) for run in runs):
+        raise InvalidResultError("reference runs reported different metrics")
+    out = dict(first)
+    for base in {_metric_base(k) for k in first if _is_reference_metric(k)}:
+        out[base] = float(np.mean([run[base] for run in runs]))
+        if f"{base}.ci_low" in first:
+            out[f"{base}.ci_low"] = min(run[f"{base}.ci_low"] for run in runs)
+            out[f"{base}.ci_high"] = max(run[f"{base}.ci_high"] for run in runs)
+    return out
+
+
 def candidate_evaluation(
     base_model: bytes,
     candidate_model: bytes,
@@ -255,9 +289,56 @@ def candidate_evaluation(
     bootstrap_b: int,
     confidence: float,
     probe: tuple[list[int], list[float], int] | None = None,
+    reference_seeds: int = 1,
 ) -> dict[str, float]:
-    """Compare base/candidate with an ephemeral reference retrain; only aggregate evidence is returned."""
-    reference_model, _ = train(template, retained.x, retained.y, parameters)  # type: ignore[arg-type]
+    """Compare base/candidate with ephemeral reference retrain(s); only aggregate evidence is returned.
+
+    Seed k retrains with `parameters.seed + k` (k = 0 is the base model's own seed, so reference_seeds=1 is the
+    original single-reference behaviour). Bootstrap seeds are shared, so differences come only from the reference.
+    """
+    if not 1 <= reference_seeds <= MAX_REFERENCE_SEEDS:
+        raise InvalidResultError("reference seed count is out of range")
+    runs: list[dict[str, float]] = []
+    for k in range(reference_seeds):
+        seeded = dataclasses.replace(parameters, seed=parameters.seed + k)
+        reference = REFERENCE_CACHE.get_or_train(
+            template,
+            retained.x,
+            retained.y,
+            seeded,
+            lambda seeded=seeded: train(template, retained.x, retained.y, seeded)[0],  # type: ignore[arg-type]
+        )
+        runs.append(
+            _candidate_with_reference(
+                base_model,
+                candidate_model,
+                retained,
+                forgotten,
+                holdout,
+                reference_model=reference,
+                seed=seed,
+                bootstrap_b=bootstrap_b,
+                confidence=confidence,
+                probe=probe,
+            )
+        )
+    return runs[0] if reference_seeds == 1 else aggregate_reference_runs(runs)
+
+
+def _candidate_with_reference(
+    base_model: bytes,
+    candidate_model: bytes,
+    retained: Rows,
+    forgotten: Rows,
+    holdout: Rows,
+    *,
+    reference_model: bytes,
+    seed: int,
+    bootstrap_b: int,
+    confidence: float,
+    probe: tuple[list[int], list[float], int] | None = None,
+) -> dict[str, float]:
+    """Compare base/candidate with one reference model; only aggregate evidence is returned."""
     models = {"base": base_model, "cand": candidate_model, "ref": reference_model}
     sets = {"forget": forgotten, "retain": retained, "holdout": holdout}
     per_sample: dict[tuple[str, str, str], np.ndarray] = {}

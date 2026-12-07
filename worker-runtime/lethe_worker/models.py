@@ -175,6 +175,7 @@ class EvaluationProfile(_Wire):
     mia_margin: Annotated[float, Field(ge=0.0, le=0.5)]
     asr_floor: Annotated[float, Field(ge=0.0, le=1.0)]
     retain_drop_max: Annotated[float, Field(ge=0.0, le=1.0)]
+    reference_seeds: Annotated[int, Field(ge=1, le=5)] = 1  # absent from older control planes: single reference
 
 
 class BackdoorProbe(_Wire):

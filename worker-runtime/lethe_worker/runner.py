@@ -490,6 +490,7 @@ class Runner:
                     bootstrap_b=spec.profile.bootstrap_b,
                     confidence=spec.profile.confidence,
                     probe=probe,
+                    reference_seeds=spec.profile.reference_seeds,
                 )
                 return {
                     "attempt": claim.attempt,
