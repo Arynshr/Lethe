@@ -1,0 +1,22 @@
+[project]
+name = "lethe-nb-decrement"
+version = "1.0.0"
+description = "exact decremental removal for Gaussian naive Bayes (sufficient-statistics subtraction)"
+requires-python = ">=3.11"
+dependencies = ["lethe-unlearning-numpy", "safetensors"]
+
+[tool.uv.sources]
+lethe-unlearning-numpy = { path = "../common", editable = true }
+
+[project.entry-points."lethe.strategies"]
+nb_decrement = "lethe_nb_decrement.strategy:NbDecrement"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lethe_nb_decrement"]
+
+[tool.setuptools.package-data]
+lethe_nb_decrement = ["manifest.json"]

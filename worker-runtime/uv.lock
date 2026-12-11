@@ -227,6 +227,21 @@ dependencies = [
 requires-dist = [{ name = "lethe-unlearning-numpy", editable = "../plugins/unlearning_strategies/common" }]
 
 [[package]]
+name = "lethe-nb-decrement"
+version = "1.0.0"
+source = { editable = "../plugins/unlearning_strategies/nb_decrement" }
+dependencies = [
+    { name = "lethe-unlearning-numpy" },
+    { name = "safetensors" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "lethe-unlearning-numpy", editable = "../plugins/unlearning_strategies/common" },
+    { name = "safetensors" },
+]
+
+[[package]]
 name = "lethe-sisa"
 version = "1.1.1"
 source = { editable = "../plugins/unlearning_strategies/sisa" }
@@ -268,6 +283,7 @@ dependencies = [
     { name = "lethe-fisher-diag" },
     { name = "lethe-full-retrain" },
     { name = "lethe-gradient-reversal" },
+    { name = "lethe-nb-decrement" },
     { name = "lethe-sisa" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -292,6 +308,7 @@ requires-dist = [
     { name = "lethe-fisher-diag", editable = "../plugins/unlearning_strategies/fisher_diag" },
     { name = "lethe-full-retrain", editable = "../plugins/unlearning_strategies/full_retrain" },
     { name = "lethe-gradient-reversal", editable = "../plugins/unlearning_strategies/gradient_reversal" },
+    { name = "lethe-nb-decrement", editable = "../plugins/unlearning_strategies/nb_decrement" },
     { name = "lethe-sisa", editable = "../plugins/unlearning_strategies/sisa" },
     { name = "numpy" },
     { name = "pyarrow" },

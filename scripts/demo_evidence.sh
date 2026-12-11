@@ -61,7 +61,7 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps({"manifests": [json.loads(pathli
 PY
 http POST /v1/worker/strategies "$WTOK" "$(cat "$W/manifests.json")"; expect 200 "strategies registered (disabled)"
 http GET /v1/strategies "$ADMIN"; expect 200 "strategy list"
-echo "$BODY" | py "'\n'.join(i['id'] for i in d['items'] if i['name'] in ('sisa','gradient_reversal','fisher_diag') and not i['enabled'])" \
+echo "$BODY" | py "'\n'.join(i['id'] for i in d['items'] if i['name'] in ('sisa','gradient_reversal','fisher_diag','nb_decrement') and not i['enabled'])" \
   | while IFS= read -r sid; do [ -z "$sid" ] || curl -fsS -X POST "$API/v1/strategies/$sid/enable" -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' -d '{}' >/dev/null; done
 ok "CPU strategies enabled by admin"
 
@@ -98,6 +98,48 @@ wait_for "model version ready" 60 "/v1/models/$MODEL/versions" "$OP" "any(v['sta
 VER=$(echo "$BODY" | py "[v['id'] for v in d['items'] if v['status']=='ready'][0]")
 wait_for "baseline evaluation recorded" 300 "/v1/model-versions/$VER/evaluations" "$OP" "any(e['evaluation_kind']=='baseline' and e['status']=='succeeded' for e in d['items'])"
 http POST "/v1/model-versions/$VER/promote" "$ADA"; [ "$CODE" = 200 ] || [ "$CODE" = 204 ] || fail "promote: $CODE $BODY"; ok "initial version promoted (baseline evidence present)"
+
+# Gaussian naive Bayes (ADR-0013): a second template is selectable and only the compatible strategy is eligible.
+http POST /v1/models "$OP" "{\"project_id\":\"$PROJ\",\"name\":\"nb\",\"template_name\":\"gaussian_nb\",\"template_version\":\"1\",\"training_mode\":\"standard\"}"; expect 201 "gaussian_nb model created"
+NBMODEL=$(echo "$BODY" | py "d['id']")
+http GET /v1/model-templates "$OP"
+NBPARAMS=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); t=[t for t in d['templates'] if t['name']=='gaussian_nb'][0]; p={k:(r.get('default', (r.get('enum') or [''])[0])) for k,r in t['parameter_schema'].items()}; p.update(max_iter=100, shard_delay_ms=0, shards=0); print(json.dumps(p))")
+http POST /v1/experiments "$OP" "{\"project_id\":\"$PROJ\",\"model_id\":\"$NBMODEL\",\"dataset_version_id\":\"$DSV\",\"backend_type\":\"local\",\"template_name\":\"gaussian_nb\",\"template_version\":\"1\",\"training_mode\":\"standard\",\"params\":$NBPARAMS}" -H 'Idempotency-Key: ev-train-nb'
+expect 202 "gaussian_nb train submitted"; NBJOB=$(echo "$BODY" | py "d['job_id']")
+wait_for "gaussian_nb train succeeded" 300 "/v1/jobs/$NBJOB" "$OP" "d['status']=='succeeded'"
+wait_for "gaussian_nb version ready" 60 "/v1/models/$NBMODEL/versions" "$OP" "any(v['status']=='ready' for v in d['items'])"
+NBVER=$(echo "$BODY" | py "[v['id'] for v in d['items'] if v['status']=='ready'][0]")
+wait_for "gaussian_nb baseline recorded" 300 "/v1/model-versions/$NBVER/evaluations" "$OP" "any(e['evaluation_kind']=='baseline' and e['status']=='succeeded' for e in d['items'])"
+http POST "/v1/model-versions/$NBVER/promote" "$ADA"; [ "$CODE" = 200 ] || [ "$CODE" = 204 ] || fail "gaussian_nb promote: $CODE $BODY"; ok "gaussian_nb model promoted"
+http GET "/v1/model-versions/$NBVER/eligible-strategies?required_guarantee=any" "$OP"; expect 200 "gaussian_nb eligible strategies"
+[ "$(echo "$BODY" | py "{i['name']:(i['eligible'], i['reason']) for i in d['items'] if i['name'] in ('nb_decrement','gradient_reversal','fisher_diag','sisa')} == {'nb_decrement': (True, ''), 'gradient_reversal': (False, 'template_incompatible'), 'fisher_diag': (False, 'template_incompatible'), 'sisa': (False, 'template_incompatible')}")" = True ] || fail "gaussian_nb eligibility is wrong: $(echo "$BODY" | py "[(i['name'], i['eligible'], i['reason']) for i in d['items']]")"
+[ "$(echo "$BODY" | py "[i['stored_guarantee'] for i in d['items'] if i['name']=='nb_decrement'][0]")" = approximate ] || fail "nb_decrement must be stored approximate until ADR-0013 is approved"
+NBSTRAT=$(echo "$BODY" | py "[i['id'] for i in d['items'] if i['name']=='nb_decrement'][0]")
+ok "gaussian_nb: only nb_decrement eligible, stored guarantee approximate"
+http GET "/v1/model-versions/$NBVER/eligible-strategies?required_guarantee=exact" "$OP"; expect 200 "gaussian_nb eligibility for required_guarantee=exact"
+echo "$BODY" | py "[i['reason'] for i in d['items'] if i['name']=='nb_decrement'][0]" | grep -qx guarantee_unmet || fail "an approximate path must not satisfy required_guarantee=exact"
+ok "required_guarantee=exact is never satisfied by nb_decrement"
+http GET "/v1/model-versions/$VER/eligible-strategies?required_guarantee=any" "$OP"
+echo "$BODY" | py "[i['reason'] for i in d['items'] if i['name']=='nb_decrement'][0]" | grep -qx template_incompatible || fail "nb_decrement must be ineligible for logreg models"
+ok "nb_decrement ineligible for logreg models"
+
+# Execute the NB strategy through the real worker, then reject its candidate so the shared dataset head stays put
+# for the logreg approval scenario below.
+python3 - "$W/ids.txt" "$W/nb-forget.json" "$PROJ" "$NBMODEL" "$NBSTRAT" <<'PY'
+import json, pathlib, sys
+ids = [line.strip() for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+request = {"type": "forget", "project_id": sys.argv[3], "model_id": sys.argv[4], "ids": ids,
+           "justification_category": "data_subject_request", "required_guarantee": "any",
+           "backend_type": "local", "strategy_id": sys.argv[5]}
+pathlib.Path(sys.argv[2]).write_text(json.dumps(request, separators=(",", ":")))
+PY
+chmod 600 "$W/nb-forget.json"
+http POST /v1/repair-requests "$ADA" "@$W/nb-forget.json" -H 'Idempotency-Key: ev-forget-nb'; expect 202 "gaussian_nb forget accepted"
+NBRID=$(echo "$BODY" | py "d['id']")
+wait_for "nb_decrement reaches pending_approval" 300 "/v1/repair-requests/$NBRID" "$ADA" "d['status']=='pending_approval'"
+[ "$(echo "$BODY" | py "d['path_taken']=='nb_decrement' and d['guarantee']=='approximate' and bool(d['candidate_model_version_id'])")" = True ] || fail "nb_decrement candidate is incomplete"
+ok "nb_decrement executed by the worker and produced an approximate candidate"
+http POST "/v1/repair-requests/$NBRID/reject" "$ADB" '{}'; expect 204 "gaussian_nb candidate rejected without moving dataset head"
 
 # GPU-only strategies are visible but never eligible/queued.
 http GET "/v1/model-versions/$VER/eligible-strategies?required_guarantee=any" "$OP"; expect 200 "eligible strategies"

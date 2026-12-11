@@ -82,7 +82,7 @@ fi
 
 strategies=$(curl -fsS "$API/v1/strategies" -H "Authorization: Bearer $admin_token")
 echo "demo-setup: enabling CPU strategies"
-printf '%s' "$strategies" | python3 -c 'import json,pathlib,sys; current={(m["name"],m["version"]) for m in (json.loads(pathlib.Path(p).read_text()) for p in sys.argv[1:])}; data=json.load(sys.stdin); print("\n".join(i["id"] for i in data["items"] if (i["name"],i["version"]) in current and i["name"] in {"sisa","gradient_reversal","fisher_diag"}))' plugins/unlearning_strategies/*/*/manifest.json | while IFS= read -r strategy_id; do
+printf '%s' "$strategies" | python3 -c 'import json,pathlib,sys; current={(m["name"],m["version"]) for m in (json.loads(pathlib.Path(p).read_text()) for p in sys.argv[1:])}; data=json.load(sys.stdin); print("\n".join(i["id"] for i in data["items"] if (i["name"],i["version"]) in current and i["name"] in {"sisa","gradient_reversal","fisher_diag","nb_decrement"}))' plugins/unlearning_strategies/*/*/manifest.json | while IFS= read -r strategy_id; do
   [ -z "$strategy_id" ] || curl -fsS -X POST "$API/v1/strategies/$strategy_id/enable" -H "Authorization: Bearer $admin_token" -H 'Content-Type: application/json' --data '{}' >/dev/null
 done
 
