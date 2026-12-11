@@ -16,6 +16,7 @@ ALLOWLIST: tuple[str, ...] = (
     "lethe_sisa",
     "lethe_gradient_reversal",
     "lethe_fisher_diag",
+    "lethe_nb_decrement",
     "lethe_fine_tune",
     "lethe_full_retrain",
 )

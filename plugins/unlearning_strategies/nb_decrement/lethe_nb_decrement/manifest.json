@@ -1,0 +1,29 @@
+{
+  "name": "nb_decrement",
+  "version": "1.0.0",
+  "api_version": "v1",
+  "manifest_schema_version": "v2",
+  "min_hardware": "cpu",
+  "exact_unlearning": false,
+  "supported_metrics": ["strategy_steps", "forget_loss", "retain_loss"],
+  "compatible_templates": ["gaussian_nb@1"],
+  "compatible_training_modes": ["standard"],
+  "max_parameter_count": 5200,
+  "parameter_schema": {},
+  "max_state_bytes": 16777216,
+  "max_runtime_ms": 600000,
+  "job_spec_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["kind", "strategy", "dataset", "base_model", "id_list", "candidate_dataset", "slots", "checkpoint_prefix"],
+    "properties": {
+      "kind": {"const": "unlearn"},
+      "strategy": {
+        "type": "object",
+        "required": ["name", "version"],
+        "properties": {"name": {"const": "nb_decrement"}, "version": {"const": "1.0.0"}}
+      },
+      "strategy_params": {"type": "object", "maxProperties": 0}
+    }
+  }
+}
