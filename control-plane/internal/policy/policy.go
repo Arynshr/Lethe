@@ -51,6 +51,10 @@ var unlearnStrategies = map[string]unlearnSpec{
 	"sisa":              {paths: map[string]Guarantee{"sisa_unlearn": Exact}, minVer: [3]int{1, 1, 0}},
 	"gradient_reversal": {paths: map[string]Guarantee{"gradient_reversal": Approximate}, minVer: [3]int{1, 0, 0}},
 	"fisher_diag":       {paths: map[string]Guarantee{"fisher_diag": Approximate}, minVer: [3]int{1, 0, 0}},
+	// nb_decrement removes rows exactly up to float64 rounding, but the exactness rule (lethe.md §7.5) is defined for
+	// SISA with bit-identical shards. Until ADR-0013's decision is approved it is stored as Approximate; promoting it
+	// is a one-word change here plus the manifest's exact_unlearning flag.
+	"nb_decrement": {paths: map[string]Guarantee{"nb_decrement": Approximate}, minVer: [3]int{1, 0, 0}},
 }
 
 // ParseVersion parses MAJOR.MINOR.PATCH (each ≤ 4 digits).

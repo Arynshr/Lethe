@@ -222,7 +222,7 @@ func TestStubStrategies_NotUnlearnCapable(t *testing.T) {
 			t.Errorf("%s: unknown strategy must be indeterminate, got %v", n, err)
 		}
 	}
-	for name, path := range map[string]string{"gradient_reversal": "gradient_reversal", "fisher_diag": "fisher_diag"} {
+	for name, path := range map[string]string{"gradient_reversal": "gradient_reversal", "fisher_diag": "fisher_diag", "nb_decrement": "nb_decrement"} {
 		if !SupportsUnlearn(name, "1.0.0") {
 			t.Errorf("%s 1.0.0 must be selectable", name)
 		}

@@ -39,6 +39,24 @@
         "hidden_units": {"type": "integer", "minimum": 1, "maximum": 64, "default": 32},
         "shards": {"type": "integer", "minimum": 2, "maximum": 8, "default": 4}
       }
+    },
+    {
+      "name": "gaussian_nb",
+      "version": "1",
+      "task": "tabular_classification",
+      "feature_types": ["float32", "float64"],
+      "training_modes": ["standard"],
+      "artifact_format": "safetensors+json",
+      "max_features": 128,
+      "max_classes": 20,
+      "max_parameters": 5200,
+      "parameter_schema": {
+        "epochs": {"type": "integer", "minimum": 1, "maximum": 50, "default": 25},
+        "batch_size": {"type": "integer", "minimum": 1, "maximum": 512, "default": 128},
+        "learning_rate": {"type": "number", "minimum": 0.000001, "maximum": 1, "default": 0.05},
+        "l2": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.0001},
+        "seed": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647, "default": 7}
+      }
     }
   ]
 }
