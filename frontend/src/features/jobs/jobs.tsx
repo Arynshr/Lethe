@@ -4,7 +4,6 @@ import { ApiError } from "../../api/client";
 import type { Session } from "../../api/types";
 import { Confirm, Empty, ErrorNote, PageHead, Status, Table } from "../../components/ui";
 import { label, short, when } from "../../lib/format";
-import { go } from "../../lib/router";
 import { can } from "../../lib/roles";
 import { useQuery } from "../../lib/use-query";
 
@@ -18,8 +17,8 @@ export function JobList() {
       {!q.error && (rows.length === 0 && !q.loading ? <Empty>No jobs yet.</Empty> : (
         <Table head={["ID", "Type", "Status", "Backend", "Attempt", "Updated"]}>
           {rows.map((j) => (
-            <tr key={j.id} className="click" onClick={() => go(`jobs/${j.id}`)}>
-              <td className="mono">{short(j.id)}</td><td>{label(j.type)}</td><td><Status value={j.status} /></td>
+            <tr key={j.id}>
+              <td className="mono"><a className="table-link" href={`#/jobs/${j.id}`} aria-label={`Open ${label(j.type)} job ${short(j.id)}`}>{short(j.id)}</a></td><td>{label(j.type)}</td><td><Status value={j.status} /></td>
               <td>{j.backend_type}</td><td className="mono">{j.attempt}</td><td className="muted">{when(j.updated_at)}</td>
             </tr>
           ))}
@@ -52,10 +51,11 @@ export function JobDetail({ id, session }: { id: string; session: Session }) {
         </dl>
       </div>
       {j.metrics && Object.keys(j.metrics).length > 0 && (
-        <div className="card">
-          <h2>Metrics</h2>
+        <details className="card technical-evidence">
+          <summary>Worker diagnostics</summary>
+          <p className="hint">Worker-reported values help diagnose a job. Repair decisions use evaluated evidence in the repair request.</p>
           <div className="grid2">{Object.entries(j.metrics).map(([k, v]) => <div className="stat" key={k}><b className="mono">{v}</b><span className="muted">{label(k)}</span></div>)}</div>
-        </div>
+        </details>
       )}
       <ErrorNote error={error} />
       {active && can(session, "operator") && <Confirm kind="danger" onConfirm={() => void cancel()}>Cancel job</Confirm>}

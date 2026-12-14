@@ -1,35 +1,28 @@
+import { useEffect, useState } from "react";
 import { api } from "../../api/endpoints";
 import type { Session } from "../../api/types";
-import { Btn, Empty, ErrorNote, Guarantee, PageHead, Status, Table } from "../../components/ui";
-import { short, when } from "../../lib/format";
+import { Btn, Empty, ErrorNote, Guarantee, PageHead, Status } from "../../components/ui";
+import { label, short, when } from "../../lib/format";
 import { go } from "../../lib/router";
 import { can } from "../../lib/roles";
 import { useQuery } from "../../lib/use-query";
 
-export function RepairList({ session }: { session: Session }) {
-  const q = useQuery(() => api.repairs(), [], 5000);
+export function RepairList({ session, initialFilter = "all" }: { session: Session; initialFilter?: "all" | "review" }) {
+  const [cursor, setCursor] = useState("");
+  const [filter, setFilter] = useState<"all" | "review">(initialFilter);
+  useEffect(() => { setCursor(""); setFilter(initialFilter); }, [initialFilter]);
+  const q = useQuery(() => api.repairs(cursor, filter === "review" ? "pending_approval" : undefined), [cursor, filter], 5000);
   const rows = q.data?.items ?? [];
-  const waiting = rows.filter((r) => r.status === "pending_approval").length;
-  return (
-    <>
-      <PageHead title="Repairs" sub={waiting ? `${waiting} awaiting approval` : "Forget, rollback and drift requests"}>
-        {can(session, "operator") && <Btn kind="primary" onClick={() => go("repairs/new")}>New request</Btn>}
-      </PageHead>
-      <ErrorNote error={q.error} />
-      {!q.error && (rows.length === 0 && !q.loading ? <Empty>No repair requests yet.</Empty> : (
-        <Table head={["ID", "Type", "Status", "Guarantee", "Path", "Created"]}>
-          {rows.map((r) => (
-            <tr key={r.id} className="click" onClick={() => go(`repairs/${r.id}`)}>
-              <td className="mono">{short(r.id)}</td>
-              <td>{r.type}</td>
-              <td><Status value={r.status} /></td>
-              <td><Guarantee value={r.guarantee} /></td>
-              <td className="mono muted">{r.path_taken ?? "—"}</td>
-              <td className="muted">{when(r.created_at)}</td>
-            </tr>
-          ))}
-        </Table>
-      ))}
-    </>
-  );
+  const shown = filter === "review" ? rows.filter((r) => r.status === "pending_approval") : rows;
+  return <>
+    <PageHead title="Repairs" sub="Follow a request from candidate to reviewed result">
+      {can(session, "operator") && <Btn kind="primary" onClick={() => go("repairs/new")}>New request</Btn>}
+    </PageHead>
+    <ErrorNote error={q.error} />
+    <div className="queue-intro"><h2>Recent requests</h2><p>Each request records its status, guarantee, and the path actually taken. Open one to review evidence and next actions.</p></div>
+    <div className="queue-filters" aria-label="Filter recent requests"><button type="button" aria-pressed={filter === "all"} onClick={() => { setCursor(""); setFilter("all"); go("repairs"); }}>All recent</button><button type="button" aria-pressed={filter === "review"} onClick={() => { setCursor(""); setFilter("review"); go("repairs/review"); }}>Awaiting review</button></div>
+    {q.loading && !q.data ? <p role="status">Loading repairs…</p> : !q.error && (shown.length === 0 ? <Empty>{filter === "review" ? "No requests awaiting review." : "No repair requests yet. Start from a current model to forget samples or roll back."}</Empty> :
+      <ul className="repair-queue">{shown.map((r) => <li key={r.id}><a href={`#/repairs/${r.id}`}><span className="repair-queue-main"><strong>{label(r.type)} request</strong><small>{short(r.id)} · opened {when(r.created_at)}</small></span><span className="repair-queue-meta"><Status value={r.status} /><Guarantee value={r.guarantee} /></span></a></li>)}</ul>)}
+    {q.data?.next_cursor && <Btn onClick={() => setCursor(q.data!.next_cursor ?? "")}>Next page</Btn>}
+  </>;
 }

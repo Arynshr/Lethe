@@ -21,7 +21,8 @@ and no external fonts or images; unknown `/v1/*` returns JSON 404; hash routing 
 
 Names and release dates were checked against the official npm registry on 2026-11-24. All direct versions are exact pins and were published no later than the 2026-11-10 cutoff. TypeScript 6.0.3 is the newest eligible release within `typescript-eslint`'s declared `<6.1.0` peer range.
 
-## Redesign (landing + dark console)
-- Signed out: `#/` shows the public landing page; any other route shows sign-in and resumes there afterwards. Signed in: default route is `#/overview`.
-- Fonts are first-party: add `public/fonts/inter-variable.woff2` and `jetbrains-mono-variable.woff2` (see `public/fonts/README.md`; exception `docs/security-exceptions/0002`). No npm dependency was added.
-- The Overview page only reads existing list endpoints (latest 50 records); exact org-wide counts would need a new server aggregate (stop-and-ask).
+## Evidence studio UI
+- Signed out: `#/` explains the workflow; signed in: `#/overview` shows workspace-wide repair status and 30 days of UTC request activity from `/v1/overview`.
+- Named model, dataset, and dataset-version selectors use project-scoped read-only API routes. Repair and drift charts have text or table equivalents; raw worker values and IDs remain available in disclosures.
+- Charts are local SVG/CSS. Fonts are bundled locally under `public/fonts/` (see its README). This redesign added no runtime dependencies.
+- Open-source dependencies still carry copyright and may include protected trademarks. Check the full lockfile and deployment context before distributing.

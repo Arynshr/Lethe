@@ -13,6 +13,11 @@ describe("landing", () => {
     expect(container.textContent).not.toMatch(/erase|delet|complian/i);
     expect(container.textContent).toContain("Source data and backups are not purged");
   });
+  it("explains the four stages of a reviewed model change", () => {
+    const { container } = render(<Landing />);
+    for (const stage of ["Prepare", "Request", "Evaluate", "Approve"]) expect(within(container).getByRole("heading", { name: stage })).toBeVisible();
+    expect(within(container).getByRole("img", { name: /model version.*candidate/i })).toBeVisible();
+  });
 });
 
 describe("status track", () => {

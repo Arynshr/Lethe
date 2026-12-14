@@ -29,6 +29,12 @@ export interface Job {
   error_code: string | null; created_at: string; updated_at: string; metrics?: Record<string, number>;
 }
 export interface Project { id: string; name: string; created_at: string }
+export interface OverviewData {
+  as_of: string; awaiting_approval: number; in_progress: number; recent_failed: number;
+  activity: Array<{ day: string; forget: number; rollback: number; drift: number }>;
+}
+export interface BrowseDataset { id: string; project_id: string; name: string; head_version_id: string | null }
+export interface BrowseDatasetVersion { id: string; dataset_id: string; version_no: number; status: string; validation_status: string; created_at: string }
 export interface ParameterRule {
   type: "integer" | "number" | "enum";
   minimum?: number;
@@ -63,13 +69,31 @@ export interface NewRepairInput {
   strategy_id?: string; strategy_params?: Record<string, unknown>; retry_of_repair_id?: string;
   backdoor_probe?: { feature_indices: number[]; values: number[]; target_class: number };
 }
-export interface EligibleStrategy { id: string; name: string; version: string; eligible: boolean; reason: string | null; stored_guarantee: Guarantee; min_hardware: "cpu" | "gpu"; parameter_schema: ParameterSchema }
+export interface EligibleStrategy { id: string; name: string; version: string; eligible: boolean; reason: string | null; stored_guarantee: Guarantee; guarantee_basis?: "declared_path" | "reference_evidence" | "none"; min_hardware: "cpu" | "gpu"; parameter_schema: ParameterSchema }
 export interface Evaluation { job_id: string; evaluation_kind: string; status: string; metrics: Record<string, number>; created_at: string }
+export interface QualityInterval { point: number; ci_low: number; ci_high: number; n: number }
 export interface EvidenceReport {
   repair: { id: string; status: string; attempt_no: number; attempts_total: number; justification_category: string; required_guarantee: string };
   model: Record<string, unknown>; dataset: Record<string, unknown>; forget_set: Record<string, number | null>;
-  profile: Record<string, unknown>; influence_precheck: { outcome: string | null; metrics: Record<string, number> };
+  profile: Record<string, unknown>; influence_precheck: { outcome: string | null; reference_status: string; metrics: Record<string, number> };
   candidate: Record<string, unknown>; reference: { status: string; caveat: string };
   comparison: Array<Record<string, unknown>>; rules: Array<{ id: string; kind: string; state: string; threshold: number }>;
+  quality?: Partial<Record<"retain_accuracy_change" | "holdout_accuracy_gap_to_reference" | "prediction_divergence" | "mia_advantage" | "holdout_member_rate" | "asr_base" | "asr_candidate" | "asr_reference" | "asr_change" | "asr_gap_to_reference", QualityInterval>>;
   residual_risk: string[]; attempts: Array<Record<string, unknown>>; statement: string;
+}
+
+/** One drift detector run with the server-derived routing decision (ADR-0015). Aggregate numbers only. */
+export interface DriftEvent {
+  id: string; model_id: string; detector: string; score: number; threshold: number; triggered: boolean;
+  recommendation: "none" | "rollback" | "review" | null; evidence_basis: "covariate_only" | "labelled" | null; regression: boolean | null;
+  batch_n: number | null; current_accuracy: number | null; rollback_accuracy: number | null;
+  baseline_accuracy?: number | null; baseline_degraded?: boolean | null;
+  delta_accuracy_ci?: { low: number; high: number }; detected_at: string; repair_id: string | null;
+}
+
+/** Admin projections. Credential material never appears in either (the API allowlists the fields). */
+export interface AdminUser { id: string; email: string; role: "viewer" | "operator" | "admin"; enabled: boolean; system: boolean; created_at: string }
+export interface AdminWorker {
+  id: string; name: string; backend_type: "local" | "remote"; cuda_available: boolean; gpu_count: number;
+  total_vram_mb: number | null; last_seen_at?: string; created_at: string; revoked: boolean;
 }

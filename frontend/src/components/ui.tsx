@@ -8,6 +8,7 @@ const TONES = new Map<string, Tone>(Object.entries({
   running: "info", evaluating: "info", queued: "", pending: "", strategy_selected: "info", candidate: "info",
   pending_approval: "warn", stale: "warn", approximate: "warn",
   failed: "bad", rejected: "bad", infeasible: "bad", cancelled: "", superseded: "", disabled: "",
+  triggered: "warn", below_baseline: "bad", review: "warn", rollback: "info", none: "",
 }));
 
 export function Status({ value }: { value: string }) {
@@ -46,10 +47,10 @@ export function ErrorNote({ error }: { error: ApiError | null }) {
 
 export function Empty({ children }: { children: ReactNode }) { return <div className="empty">{children}</div>; }
 
-export function Table({ head, children }: { head: string[]; children: ReactNode }) {
+export function Table({ head, children, name }: { head: string[]; children: ReactNode; name?: string }) {
   return (
     <div className="wrap">
-      <table className="table">
+      <table className="table" aria-label={name}>
         <thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead>
         <tbody>{children}</tbody>
       </table>

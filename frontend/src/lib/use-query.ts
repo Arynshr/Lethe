@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 
 export interface Query<T> { data: T | null; error: ApiError | null; loading: boolean; reload: () => void }
@@ -10,8 +10,15 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], refreshMs?: n
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const run = useCallback(fn, deps);
+  const lastRun = useRef(run);
   useEffect(() => {
     let live = true;
+    if (lastRun.current !== run) {
+      lastRun.current = run;
+      setData(null);
+      setError(null);
+      setLoading(true);
+    }
     run().then((d) => { if (live) { setData(d); setError(null); } })
       .catch((e: unknown) => { if (live) setError(e instanceof ApiError ? e : new ApiError("error", "Unexpected error")); })
       .finally(() => { if (live) setLoading(false); });

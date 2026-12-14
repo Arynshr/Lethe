@@ -10,6 +10,7 @@ import { Overview } from "./features/overview/overview";
 import { NewRepair } from "./features/repairs/new-repair";
 import { RepairDetail } from "./features/repairs/repair-detail";
 import { RepairList } from "./features/repairs/repair-list";
+import { Access } from "./features/admin/access";
 import { Strategies } from "./features/strategies/strategies";
 import { DataTrain, ProjectsModels } from "./features/workspace/workspace";
 import { UUID } from "./lib/format";
@@ -30,10 +31,11 @@ export function App() {
   const id = arg && UUID.test(arg) ? arg : null;
 
   let view;
-  if (section === "repairs") view = arg === "new" ? <NewRepair /> : id ? <RepairDetail id={id} session={session} /> : <RepairList session={session} />;
+  if (section === "repairs") view = arg === "new" ? <NewRepair /> : id ? <RepairDetail id={id} session={session} /> : <RepairList session={session} initialFilter={arg === "review" ? "review" : "all"} />;
   else if (section === "jobs") view = id ? <JobDetail id={id} session={session} /> : <JobList />;
   else if (section === "models") view = id ? <ModelPage id={id} session={session} /> : <ModelLookup />;
   else if (section === "strategies") view = <Strategies session={session} />;
+  else if (section === "access") view = <Access session={session} />;
   else if (section === "projects") view = <ProjectsModels session={session} />;
   else if (section === "data") view = <DataTrain session={session} />;
   else if (section === "audit") view = <Audit />;

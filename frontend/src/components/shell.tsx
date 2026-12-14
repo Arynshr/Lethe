@@ -8,7 +8,7 @@ const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
   { title: "", items: [["overview", "Overview", "overview"]] },
   { title: "Build", items: [["projects", "Projects & models", "folder"], ["data", "Data & train", "data"]] },
   { title: "Operate", items: [["models", "Model versions", "model"], ["repairs", "Repairs", "repair"], ["jobs", "Jobs", "jobs"]] },
-  { title: "Govern", items: [["strategies", "Strategies", "shield"], ["audit", "Audit log", "audit"]] },
+  { title: "Govern", items: [["strategies", "Strategies", "shield"], ["access", "Access", "shield"], ["audit", "Audit log", "audit"]] },
 ];
 export const NAV_KEYS = GROUPS.flatMap((g) => g.items.map((i) => i[0]));
 
@@ -33,7 +33,7 @@ export function Shell({ session, section, children }: { session: Session; sectio
         </div>
       </aside>
       <main className="main">
-        <header className="topbar"><span>{group?.title ? `${group.title} / ` : ""}<b>{item?.[1] ?? "Overview"}</b></span><span className="hint">Influence is removed from model versions; source data is not purged.</span></header>
+        <header className="topbar"><span>{group?.title ? `${group.title} / ` : ""}<b>{item?.[1] ?? "Overview"}</b></span><a href="#/overview">How Lethe works</a></header>
         <div className="page">{children}</div>
       </main>
     </div>

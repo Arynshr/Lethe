@@ -20,10 +20,13 @@ export function parseIds(raw: string): { ids: string[]; problem: string | null }
 }
 
 export function NewRepair() {
-  const projects = useQuery(() => api.projects(), []);
+  const [projectCursor, setProjectCursor] = useState("");
+  const projects = useQuery(() => api.projects(projectCursor), [projectCursor]);
   const [type, setType] = useState<"forget" | "rollback">("forget");
   const [projectId, setProjectId] = useState("");
   const [modelId, setModelId] = useState("");
+  const [modelCursor, setModelCursor] = useState("");
+  const models = useQuery(() => projectId ? api.models(projectId, modelCursor) : Promise.resolve({ items: [], next_cursor: "" }), [projectId, modelCursor]);
   const [ids, setIds] = useState<string[]>([]);
   const [idProblem, setIdProblem] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -83,13 +86,16 @@ export function NewRepair() {
         </Field>
         <div className="grid2">
           <Field label="Project">
-            <select className="select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+            <select className="select" value={projectId} onChange={(e) => { setProjectId(e.target.value); setModelId(""); setRollbackTo(""); setModelCursor(""); }}>
               <option value="">Select…</option>
-              {projects.data?.items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {projectId && !projects.data?.items.some((p) => p.id === projectId) && <option value={projectId}>Selected project</option>}{projects.data?.items.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </Field>
-          <Field label="Model ID"><input className="input mono" value={modelId} onChange={(e) => setModelId(e.target.value.trim())} placeholder="UUID" /></Field>
+          <Field label="Model"><select className="select" value={modelId} onChange={(e) => { setModelId(e.target.value); setRollbackTo(""); }}><option value="">Choose a model</option>{modelId && !models.data?.items.some((m) => m.id === modelId) && <option value={modelId}>Selected model</option>}{models.data?.items.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></Field>
         </div>
+        {projects.data?.next_cursor && <Btn onClick={() => setProjectCursor(projects.data!.next_cursor ?? "")}>More projects</Btn>}
+        {models.data?.next_cursor && <Btn onClick={() => setModelCursor(models.data!.next_cursor ?? "")}>More models</Btn>}
+        <details><summary>Use a model ID</summary><Field label="Model ID"><input className="input mono" value={modelId} onChange={(e) => setModelId(e.target.value.trim())} placeholder="UUID" /></Field></details>
         {type === "forget" ? (
           <>
             <Field label="Justification category">

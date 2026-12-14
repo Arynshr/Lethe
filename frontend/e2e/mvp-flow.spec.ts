@@ -55,11 +55,14 @@ test("E4 exit: browser-only forget-repair lifecycle with SoD and sibling base_mo
   await page.goto("/#/data");
   const cards = page.locator(".card");
   await cards.nth(0).getByLabel("Project").selectOption({ label: `proj-${run}` });
+  await cards.nth(0).getByText("Create a dataset").click();
   await cards.nth(0).getByLabel("Dataset name").fill(`ds-${run}`);
   await cards.nth(0).getByRole("button", { name: "Create", exact: true }).click();
+  await cards.nth(0).getByText("Use a dataset ID").click();
   await idOf(page, "Dataset ID");
   await page.getByLabel("Parquet file").setInputFiles(resolve(DEMO, "backdoor.parquet"));
   await page.getByRole("button", { name: "Upload and validate" }).click();
+  await cards.nth(1).getByText("Use a version ID").click();
   await idOf(page, "Dataset version ID");
   await expect(async () => {
     await page.getByRole("button", { name: "Refresh validation" }).click();
@@ -67,7 +70,7 @@ test("E4 exit: browser-only forget-repair lifecycle with SoD and sibling base_mo
   }).toPass({ timeout: 120_000, intervals: [2_000] });
 
   // 3. Train (schema-driven parameters left at server defaults).
-  await page.getByLabel("Model ID").fill(modelId);
+  await page.getByLabel("Model", { exact: true }).selectOption(modelId);
   await expect(page.getByRole("button", { name: "Start training" })).toBeEnabled();
   await page.getByRole("button", { name: "Start training" }).click();
   const jobLink = page.locator("button.link").first();
@@ -90,7 +93,7 @@ test("E4 exit: browser-only forget-repair lifecycle with SoD and sibling base_mo
   await signIn(page, creds.ADMIN_A_EMAIL, creds.ADMIN_A_PASSWORD);
   await page.goto("/#/repairs/new");
   await page.getByLabel("Project").selectOption({ label: `proj-${run}` });
-  await page.getByLabel("Model ID").fill(modelId);
+  await page.getByLabel("Model", { exact: true }).selectOption(modelId);
   await page.getByLabel("Justification category").selectOption("backdoor");
   await page.getByLabel("Probe feature indices").fill(probe.feature_indices.join(","));
   await page.getByLabel("Probe values").fill(probe.values.join(","));
