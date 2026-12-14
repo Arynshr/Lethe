@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!frontend/src/lib/
 lib64/
 parts/
 sdist/
@@ -265,3 +266,10 @@ Thumbs.db
 
 # Misc local work
 lethe-pitch/
+docs/superpowers
+
+# Third-party AI agent skills
+.agents/skills/
+
+# Optional: Ignore the CLI's skill lock file
+skills-lock.json

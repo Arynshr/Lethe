@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 COMPOSE := docker compose -f deploy/compose.dev.yml --env-file .env
-.PHONY: init serve doctor demo-clean demo-setup demo-ui demo-evidence demo-phase2 demo-phase3 demo-fault setup dev down reset migrate bootstrap-admin test-grants psql check-config fmt format-check lint test test-int test-e2e demo fuzz-smoke supply-chain-check build-ui build check
+.PHONY: init serve doctor demo-clean demo-setup demo-ui demo-evidence demo-drift demo-fault setup dev down reset migrate bootstrap-admin test-grants psql check-config fmt format-check lint test test-int test-e2e demo fuzz-smoke supply-chain-check build-ui build check
 
 setup: ; @scripts/setup.sh
 init: setup migrate bootstrap-admin build-ui
@@ -21,10 +21,9 @@ format-check: ; @test -z "$$(gofmt -l control-plane compute-adapters)" && (cd wo
 lint: ; @go vet ./... && scripts/static_gates.sh && (cd worker-runtime && uv run --no-sync ruff check . && uv run --no-sync pyright) && (cd frontend && npm run lint)
 test: ; @go test -race -count=1 ./... && (cd worker-runtime && uv run --no-sync pytest -q) && (cd frontend && npm test -- --run)
 test-int: ; @scripts/test_int.sh ./...
-test-e2e: demo-evidence demo demo-fault demo-phase2 demo-phase3
+test-e2e: demo-evidence demo-drift demo-fault
 demo-fault: ; @scripts/demo_cleanup.sh && scripts/demo_fault.sh
-demo-phase2: ; @scripts/demo_cleanup.sh && scripts/demo_phase2.sh
-demo-phase3: ; @scripts/demo_cleanup.sh && bash scripts/demo_phase3.sh
+demo-drift: ; @scripts/demo_cleanup.sh && scripts/demo_drift.sh
 fuzz-smoke: ; @go test -race -count=1 -run "Adversarial|Abuse" ./control-plane/internal/store ./control-plane/internal/workerapi ./control-plane/internal/api
 supply-chain-check: ; @bash scripts/check_pins.sh
 build-ui: ; @cd frontend && npm run build
@@ -35,4 +34,4 @@ demo-clean: ; @scripts/demo_cleanup.sh
 demo-setup: ; @scripts/demo_setup.sh
 demo-evidence: ; @scripts/demo_cleanup.sh && scripts/demo_evidence.sh
 demo-ui: ; @cd frontend && npx playwright test -c playwright.real.config.ts
-demo: ; @scripts/demo_cleanup.sh && scripts/demo.sh
+demo: demo-evidence

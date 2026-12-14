@@ -189,15 +189,17 @@ On successful `train` completion the control plane creates a **baseline evaluati
 
 **Justification (required on forget creation):** closed enum `data_subject_request | poisoned_data | backdoor | licence_revoked`. `reason` remains optional free text, DB-only, operator/admin-visible, never logged or audited. `backdoor_probe` is accepted **only** for category `backdoor` and is required there: ≤ 16 feature indices, values, one target class; schema-validated, bounded, stored on the repair row.
 
-**Pre-check job** (`evaluate`, kind `influence_precheck`), run after the resolver and before strategy selection, on the **base model**, using F, R, H. It reports counts (submitted, matched, in-train, unknown, already-forgotten) and metrics with CIs: `base.forget/holdout/retain` accuracy and loss, `influence.loss_gap` (holdout loss − forget loss), `influence.acc_gap`, `influence.mia_advantage`, and `base.probe.asr` when a probe exists. MIA is a loss-threshold attack with the threshold fixed from R (never tuned on F or H) and is labelled a **weak signal, not proof**.
+**Pre-check job** (`evaluate`, kind `influence_precheck`), run after the resolver and before strategy selection, on the **base model**, using F, R, H. It reports counts and intervals for base accuracy/loss, loss and accuracy gaps, and a bounded ephemeral reference retrain on `train \ F`. Primary attribution is paired base-versus-reference prediction divergence on H, or paired ASR change on the same triggered rows for `backdoor`. The reference uses the originating template, parameters and seed; pre-check and candidate evaluation share a cache entry only when base version, forget-set digest, parameters, seed and effective retained training bytes match. The reference creates no model version or promotion path.
+
+Membership evidence is signed `P(member | F) − P(member | H)`, with a threshold fixed from the base model's retained losses and the holdout member rate reported beside it. A shared threshold can move both rates when model losses shift globally; the signal is weak supporting evidence, not proof.
 
 **Outcome (server-derived by pure policy from reported metrics and profile margins):**
 
 | Outcome | Condition (tentative margins in config) |
 |---|---|
-| `influence_detected` | any of: loss-gap CI lower bound > loss margin; MIA CI lower bound > MIA margin; probe present and ASR CI lower bound > ASR floor |
-| `no_detectable_influence` | no forget ID in `train` (structural), **or** all intervals available with upper bounds at or below margins/floor |
-| `inconclusive` | anything else, including n below `min_forget_n` |
+| `influence_detected` | paired reference effect CI lower bound > configured margin (for `backdoor`, paired base-minus-reference ASR lower bound > 0) |
+| `no_detectable_influence` | no forget ID in `train` (structural), or for non-backdoor statistical requests a paired divergence upper bound ≤ the versioned `divergence_margin` **and** CI half-width ≤ that margin |
+| `inconclusive` | anything else, including an unattributed backdoor probe, unavailable reference, insufficient n or insufficient precision; flag `low_evidence` |
 
 **Policy by category:**
 
@@ -206,7 +208,7 @@ On successful `train` completion the control plane creates a **baseline evaluati
 | `poisoned_data`, `backdoor` | proceed | proceed, flag `low_evidence` | repair → `infeasible`, `infeasible_code = no_detectable_influence`; no strategy runs |
 | `data_subject_request`, `licence_revoked` | proceed | proceed, flag `low_evidence` | proceed, flag recorded in evidence (basis is legal/policy, not statistical) — **A-9** |
 
-Unknown outcome, missing metrics or policy error → deny (`policy_indeterminate`, fail closed). Known limitation, stated in the report: forget-vs-holdout comparison assumes comparable distributions; for label-flip poison it is a proxy, and the **reference retrain is the definitive comparison**. Retries in the same chain reuse the root's pre-check (same base, same F/R/H).
+Unknown outcome or policy error → deny (`policy_indeterminate`, fail closed). Missing reference evidence yields `inconclusive` and is shown as unavailable. Retries in the same chain reuse the root's pre-check (same base, same F/R/H).
 
 ### 6.6 Planted poison and attack success rate (R-POI)
 
@@ -265,11 +267,11 @@ After the unlearn job, the control plane creates the candidate evaluation job (`
 | Evidence sufficient (n ≥ minimums, no `unavailable` on hard inputs) | **hard** | else repair `infeasible`, `evidence_insufficient` |
 | Retain regression | **hard** | retain accuracy drop vs base ≤ 2 pts (interval fully violating → `hard_rule_failed`; straddling → warning) |
 | Forget-vs-holdout gap | advisory | \|forget acc − holdout acc\| ≤ 5 pts |
-| MIA advantage | advisory | ≤ 5 pts over chance |
-| ASR (when probe) | advisory | candidate ASR ≤ max(5 pts, reference ASR + 5 pts) |
+| Signed MIA advantage | advisory | candidate forget-minus-holdout member rate ≤ 5 pts; show holdout rate and shared-threshold caveat |
+| ASR (when probe) | advisory | paired `cand − ref` interval upper bound ≤ frozen `asr_gap_max` (default 5 pts); if the pre-check probe is unattributed, state is `unavailable`, never pass |
 | Reference gap | advisory | holdout prediction divergence and forget-accuracy gap within config bounds |
 
-A hard failure ends the attempt as `infeasible (hard_rule_failed)` or `(evidence_insufficient)` and keeps the evidence. Otherwise the repair moves to `pending_approval`. Advisory failures are visible to the approver and never auto-reject or auto-promote. Calibrate thresholds on synthetic data in E2; do not edit them to make a demo pass.
+A hard failure ends the attempt as `infeasible (hard_rule_failed)` or `(evidence_insufficient)` and keeps the evidence. Otherwise the repair moves to `pending_approval`. An unattributed backdoor probe leaves approval to the human, but the report states that backdoor removal is unverified. Advisory failures are visible and never auto-reject or auto-promote. Calibrate thresholds on synthetic data in E2; do not edit them to make a demo pass.
 
 ### 6.11 Decision-evidence report (R-EVID)
 
@@ -364,8 +366,8 @@ New audit actions (per-action key allowlists: ids, counts, enums, category only;
 | Gradient reversal | steps ≤ 200; learning-rate and clip caps; retain-loss divergence cap |
 | Fisher | `fisher_samples` ≤ 2,000; damping floor; noise off by default, capped |
 | Evaluation | R sample ≤ 5,000; bootstrap B = 1,000 (max 2,000); confidence 0.95; `min_forget_n` = 10; metrics per job ≤ 512 |
-| Influence | loss margin 0.02; MIA margin 0.02; ASR floor 0.10 |
-| Rules | retain drop ≤ 2 pts; forget-holdout ≤ 5 pts; MIA ≤ 5 pts; ASR as §6.10 |
+| Influence | loss margin 0.02; paired prediction-divergence margin 0.02; MIA margin 0.02; ASR floor 0.10 |
+| Rules | retain drop ≤ 2 pts; forget-holdout ≤ 5 pts; signed MIA ≤ 5 pts; paired candidate-reference ASR gap ≤ 5 pts when attributed |
 | Attempts | ≤ 3 per chain |
 | Concurrency | dev limit 1 job; admission `429` as base |
 
@@ -512,7 +514,7 @@ Base training uses fixed seeds, fixed epochs and no early stopping (§6.1). `sta
 | S2 | Backdoor removal, nonlinear | D5, `mlp_small` standard; both approximate strategies | Same checks; the report may show one strategy closer to the reference than the other, which is the point of comparing |
 | S3 | Label-flip poison | D4, `mlp_small` standard, category `poisoned_data` | Influence measurable via loss gap/MIA; forget-vs-holdout gap closes after the candidate; gap to reference shown with intervals |
 | S4 | Exact path | D3 or D5 on a `sisa` model | Candidate prediction divergence to the reference is near zero, ASR matches the reference, stored `exact` only if the base exactness rule holds |
-| S5 | Unjustified statistical request | D1 or D2, forget random **clean** IDs, category `poisoned_data` | `infeasible (no_detectable_influence)`; no strategy runs |
+| S5 | Clean statistical control | D1 or D2, forget random **clean** IDs, category `poisoned_data` | `no_detectable_influence` only when paired reference divergence has an upper bound and half-width within the frozen divergence margin; otherwise `inconclusive` with `low_evidence` |
 | S6 | Policy-category request, tiny set | Forget 1–5 IDs, category `data_subject_request` | Pre-check `inconclusive` or no detectable influence; request proceeds; report flags `low_evidence`; shows why small sets cannot be proven statistically |
 | S7 | Mixed forget set | Half poison IDs, half clean IDs | Dilution visible in the pre-check intervals; candidate still evaluated; shows partial-poison behaviour |
 | S8 | Hard-rule safety net | Aggressive `gradient_reversal` parameters (cap-level steps) | Retain regression → `infeasible (hard_rule_failed)`, evidence kept, operator retries with milder parameters (attempt 2) |

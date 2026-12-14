@@ -228,7 +228,7 @@ requires-dist = [{ name = "lethe-unlearning-numpy", editable = "../plugins/unlea
 
 [[package]]
 name = "lethe-nb-decrement"
-version = "1.0.0"
+version = "1.1.0"
 source = { editable = "../plugins/unlearning_strategies/nb_decrement" }
 dependencies = [
     { name = "lethe-unlearning-numpy" },

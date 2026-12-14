@@ -246,11 +246,10 @@ The two WOFF2 files and their OFL licences are tracked in `frontend/public/fonts
 | `make supply-chain-check` | Validate pins and required lockfiles. |
 | `make check` | Run supply-chain, format, lint, unit, integration, and build gates. Requires PostgreSQL. |
 | `make demo-evidence` | Run the evidence-first real-server/real-worker API flow. Set `LETHE_REFERENCE_SEEDS=3` to exercise three reference retrains per candidate evaluation. |
-| `make demo` | Run the normal real-server/real-worker API flow. |
+| `make demo` | Run the evidence-first real-server/real-worker API flow. |
 | `make demo-fault` | Exercise worker death, lease reclaim, checkpoint resume, and zombie rejection. |
-| `make demo-phase2` | Exercise evidence, repair, separation-of-duties approval, and promotion. |
-| `make demo-phase3` | Exercise the Phase 3 drift/metrics scenario. |
-| `make test-e2e` | Run all phase demos: normal, fault, Phase 2, and Phase 3. |
+| `make demo-drift` | Drift and regression routing: recommendation derived from evidence, human-approved rollback, no forget from drift. |
+| `make test-e2e` | Run the evidence, drift, and fault demos. |
 | `make demo-clean` | Clean narrowly scoped state from interrupted demo runs. |
 | `make down` | Stop Compose services while preserving the PostgreSQL volume. |
 | `make reset` | Destructively remove Compose volumes and `.data/` after confirmation; preserves `.env`. |

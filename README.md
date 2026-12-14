@@ -152,10 +152,9 @@ The deterministic [manual UI demo](demo-assets/manual-ui/README.md) covers the c
 The repository also provides unmocked API demos:
 
 ```bash
-make demo          # training, admission, worker token, and audit flow
-make demo-fault    # lease reclaim, checkpoint resume, and zombie rejection
-make demo-phase2   # forget, evaluation, approval, and promotion
-make demo-phase3   # drift and metrics flow
+make demo          # evidence-first training, forget, approval, and audit flow
+make demo-drift    # drift and regression routing, human-approved rollback, no-forget invariant (ADR-0015)
+make demo-fault    # kill -9 a worker mid-job; another worker resumes from the checkpoint
 ```
 
 These demos write persistent development records. Use `make demo-clean` to clean only interrupted demo state.
