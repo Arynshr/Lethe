@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/google/uuid"
 
@@ -238,14 +239,38 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 		if code != "" {
 			patch.InfeasibleCode = &code
 		}
+		// ADR-0014: a numerically exact strategy earns `exact` only from measured equivalence to the reference retrain.
+		established, err := s.numericExactness(ctx, q, r, eval, c.Metrics)
+		if err != nil {
+			return err
+		}
+		if to != policy.StPendingApproval {
+			established = false
+		}
+		if established {
+			g := string(policy.Exact)
+			patch.Guarantee = &g
+		}
 		if err := store.TransitionRepair(ctx, q, r.ID, policy.StEvaluating, to, patch); err != nil {
 			return err
 		}
-		modelStatus := "pending_approval"
-		if to == policy.StInfeasible {
-			modelStatus = "discarded"
+		if established {
+			if err := store.EstablishCandidateGuarantee(ctx, q, *r.CandidateModelID); err != nil {
+				return err
+			}
+			if err := audit.Write(ctx, q, audit.Entry{Action: audit.GuaranteeEstablished, ResourceType: "repair", ResourceID: &rid,
+				Meta: map[string]any{"basis": policy.BasisNumericalEquivalence, "guarantee": string(policy.Exact)}}); err != nil {
+				return err
+			}
 		}
-		if err := store.SetModelVersionStatus(ctx, q, *r.CandidateModelID, "candidate", modelStatus); err != nil {
+		if to == policy.StInfeasible {
+			// A failed hard rule ends the attempt and keeps its evidence; the candidate model and dataset versions are
+			// rejected (never "discarded": that is not a legal model_versions status), which also releases the dataset
+			// parent slot so another attempt can proceed.
+			if err := store.DiscardCandidates(ctx, q, r); err != nil {
+				return err
+			}
+		} else if err := store.SetModelVersionStatus(ctx, q, *r.CandidateModelID, "candidate", "pending_approval"); err != nil {
 			return err
 		}
 		return audit.Write(ctx, q, audit.Entry{Action: audit.CandidateEvaluationCompleted, ResourceType: "repair", ResourceID: &rid})
@@ -309,7 +334,7 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 	}
 	profile := s.Profile
 	if profile.ID == "" {
-		profile = defaultProfile()
+		profile = queue.DefaultEvaluationProfile()
 	}
 	var probe *queue.BackdoorProbe
 	if len(r.BackdoorProbe) > 0 {
@@ -322,7 +347,7 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 	evalID := s.NewID()
 	template := queue.TemplateRef{Name: *model.TemplateName, Version: *model.TemplateVersion}
 	ev := queue.EvaluateSpecV2{Kind: "evaluate", EvaluationKind: "candidate", RepairID: &r.ID, ModelID: &base.ModelID,
-		ModelVersionID: &candModel, DatasetVersionID: spec.CandidateDataset.VersionID,
+		ModelVersionID: &candModel, ReferenceBaseModelVersionID: &base.ID, DatasetVersionID: spec.CandidateDataset.VersionID,
 		Dataset:            queue.DatasetRef{Key: ds.Key, Checksum: ds.Checksum, SizeBytes: ds.SizeBytes},
 		BaseModel:          &queue.ArtifactRef{Key: *base.Key, Checksum: *base.Checksum},
 		CandidateModel:     &queue.ArtifactRef{Key: mod.Key, Checksum: mod.Checksum},
@@ -340,6 +365,30 @@ func (s *Service) OnCompleted(ctx context.Context, q store.Q, c workerapi.Comple
 		return err
 	}
 	return store.SetJobRepair(ctx, q, jid, r.ID)
+}
+
+// numericExactness applies the pure ADR-0014 rule to the frozen evaluation result. Any missing input, lookup failure
+// that is not "no strategy" or doubt leaves the stored guarantee untouched; it can only fail down.
+func (s *Service) numericExactness(ctx context.Context, q store.Q, r store.Repair, eval queue.EvaluateSpecV2, m map[string]float64) (bool, error) {
+	if r.StrategyID == nil || r.PathTaken == nil || r.Guarantee == nil || eval.Profile == nil {
+		return false, nil
+	}
+	si, err := store.GetStrategy(ctx, q, *r.StrategyID)
+	if err != nil {
+		return false, err
+	}
+	if !policy.NumericExactCapable(si.Name, si.Version, si.Exact) {
+		return false, nil
+	}
+	in := policy.NumericExactInput{Strategy: si.Name, Version: si.Version, ExecutedPath: *r.PathTaken, ManifestExact: si.Exact,
+		Required: r.RequiredGuarantee, Stored: *r.Guarantee, MinN: eval.Profile.MinForgetN}
+	if v, ok := m["ref.param_l2"]; ok {
+		in.ParamL2 = &v
+	}
+	if v, ok := metricInterval(m, "ref.holdout.prediction_divergence"); ok {
+		in.Divergence = &v
+	}
+	return policy.DecideNumericExactness(in) == policy.Exact, nil
 }
 
 func precheckMetricsValid(r store.Repair, metrics map[string]float64) error {
@@ -364,11 +413,41 @@ func precheckMetricsValid(r store.Repair, metrics map[string]float64) error {
 		}
 	}
 	if r.Justification != nil && *r.Justification == policy.JustificationBackdoor {
-		if _, ok := metricInterval(metrics, "base.probe.asr"); !ok {
+		eligible, hasCount := metrics["counts.probe_eligible"]
+		if hasCount && (eligible < 0 || eligible != math.Trunc(eligible)) {
+			return workerapi.ErrInvalidResult
+		}
+		if _, ok := metricInterval(metrics, "base.probe.asr"); !ok && (!hasCount || eligible != 0) {
+			return workerapi.ErrInvalidResult
+		}
+	}
+	for _, item := range []struct {
+		name   string
+		lo, hi float64
+	}{
+		{"influence.mia_advantage", -1, 1},
+		{"base.forget.member_rate", 0, 1}, {"base.holdout.member_rate", 0, 1},
+		{"influence.holdout.prediction_divergence", 0, 1},
+		{"influence.probe.asr_delta", -1, 1}, {"ref.probe.asr", 0, 1},
+	} {
+		if !validOptionalPrecheckInterval(metrics, item.name, item.lo, item.hi) {
 			return workerapi.ErrInvalidResult
 		}
 	}
 	return nil
+}
+
+func validOptionalPrecheckInterval(metrics map[string]float64, name string, lo, hi float64) bool {
+	_, a := metrics[name]
+	_, b := metrics[name+".ci_low"]
+	_, c := metrics[name+".ci_high"]
+	_, d := metrics[name+".n"]
+	if !a && !b && !c && !d {
+		return true
+	}
+	v, ok := metricInterval(metrics, name)
+	return ok && v.N > 0 && !math.IsNaN(v.Point) && !math.IsInf(v.Point, 0) &&
+		v.Point >= lo && v.Point <= hi && v.Low >= lo && v.High <= hi
 }
 
 func metricInterval(metrics map[string]float64, name string) (policy.Interval, bool) {
@@ -394,13 +473,15 @@ func (s *Service) onPrecheckCompleted(ctx context.Context, q store.Q, r store.Re
 	}
 	input := policy.PrecheckInput{Category: *r.Justification, InTrain: int(c.Metrics["counts.in_train"]),
 		Probe: len(r.BackdoorProbe) > 0, Metrics: map[string]policy.Interval{}}
-	for _, name := range []string{"influence.loss_gap", "influence.mia_advantage", "base.probe.asr"} {
+	for _, name := range []string{"influence.loss_gap", "influence.mia_advantage", "base.probe.asr",
+		"influence.holdout.prediction_divergence", "influence.probe.asr_delta"} {
 		if value, ok := metricInterval(c.Metrics, name); ok {
 			input.Metrics[name] = value
 		}
 	}
 	decision, err := policy.DecidePrecheck(input, policy.EvidenceProfile{MinForgetN: eval.Profile.MinForgetN,
-		LossMargin: eval.Profile.LossMargin, MIAMargin: eval.Profile.MIAMargin, ASRFloor: eval.Profile.ASRFloor,
+		LossMargin: eval.Profile.LossMargin, DivergenceMargin: eval.Profile.DivergenceMargin,
+		MIAMargin: eval.Profile.MIAMargin, ASRFloor: eval.Profile.ASRFloor,
 		RetainDropMax: eval.Profile.RetainDropMax, BootstrapB: eval.Profile.BootstrapB, Confidence: eval.Profile.Confidence})
 	if err != nil {
 		return err

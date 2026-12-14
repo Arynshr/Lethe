@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/google/uuid"
 
@@ -65,6 +66,11 @@ func (s *Service) buildEvidence(ctx context.Context, q store.Q, id uuid.UUID) (m
 		return nil, err
 	}
 	profile["evaluation_seed"] = seed
+	// The job spec omits reference_seeds when it is 1 (ADR-0012: older specs stay byte-identical), so absent means 1.
+	// Showing it explicitly tells the approver how many reference retrains back the gap intervals.
+	if _, ok := profile["reference_seeds"]; !ok {
+		profile["reference_seeds"] = 1
+	}
 	var validation any
 	if selected.BaseDatasetVersionID != nil {
 		dataset, err := store.GetDatasetVersion(ctx, q, *selected.BaseDatasetVersionID)
@@ -110,6 +116,11 @@ func (s *Service) buildEvidence(ctx context.Context, q store.Q, id uuid.UUID) (m
 	if selected.CandidateModelID != nil && selected.Guarantee != nil {
 		statement = fmt.Sprintf("Influence removed from version %s with guarantee %s; source data not purged.", *selected.CandidateModelID, *selected.Guarantee)
 	}
+	if selected.Justification != nil && *selected.Justification == policy.JustificationBackdoor &&
+		probeRule(precheck, candidate, profileInt(profile, "min_forget_n"), profileASRTolerance(profile)) == policy.RuleUnavailable {
+		statement += " Backdoor removal unverified: probe effect was not attributable to the forget set."
+		risks = append(risks, "backdoor_unverified")
+	}
 	rules := []map[string]any{
 		{"id": "required_guarantee", "kind": "hard", "state": guaranteeRule(selected), "threshold": selected.RequiredGuarantee},
 		{"id": "evidence_sufficient", "kind": "hard", "state": evidenceRule(candidate, profileInt(profile, "min_forget_n"))},
@@ -118,9 +129,10 @@ func (s *Service) buildEvidence(ctx context.Context, q store.Q, id uuid.UUID) (m
 		intervalRule("mia_advantage", "advisory", candidate, "cand.forget.mia_advantage", .05, profileInt(profile, "min_forget_n")),
 		intervalRule("reference_divergence", "advisory", candidate, "ref.holdout.prediction_divergence", .05, profileInt(profile, "min_forget_n")),
 	}
-	if referenceASR, ok := evidenceInterval(candidate, "ref.probe.asr"); ok {
-		rules = append(rules, intervalRule("attack_success_rate", "advisory", candidate, "cand.probe.asr",
-			max(.05, referenceASR.Point+.05), profileInt(profile, "min_forget_n")))
+	if selected.Justification != nil && *selected.Justification == policy.JustificationBackdoor {
+		rules = append(rules, map[string]any{"id": "attack_success_rate", "kind": "advisory",
+			"state":     probeRule(precheck, candidate, profileInt(profile, "min_forget_n"), profileASRTolerance(profile)),
+			"threshold": profileASRTolerance(profile)})
 	}
 	return map[string]any{
 		"repair": map[string]any{"id": selected.ID, "type": selected.Type, "status": selected.Status, "attempt_no": selected.AttemptNo,
@@ -132,12 +144,44 @@ func (s *Service) buildEvidence(ctx context.Context, q store.Q, id uuid.UUID) (m
 			"validation_summary": validation},
 		"forget_set": map[string]any{"submitted": selected.Submitted, "in_train": selected.Forgotten, "unknown": selected.Unknown,
 			"already_forgotten": selected.AlreadyForgotten},
-		"profile": profile, "influence_precheck": map[string]any{"outcome": selected.PrecheckOutcome, "metrics": precheck},
+		"profile": profile, "influence_precheck": map[string]any{"outcome": selected.PrecheckOutcome,
+			"reference_status": precheckReferenceStatus(precheck), "metrics": precheck},
 		"candidate":  map[string]any{"strategy_params": json.RawMessage(selected.StrategyParams), "guarantee": selected.Guarantee, "path_taken": selected.PathTaken},
 		"reference":  map[string]any{"status": referenceStatus(candidate), "caveat": "Reference retrain is a comparison, not proof of forgetting."},
 		"comparison": comparison, "rules": rules,
+		"quality":       qualitySummary(candidate),
 		"residual_risk": risks, "attempts": attempts, "statement": statement,
 	}, nil
+}
+
+func probeRule(precheck, candidate map[string]float64, minN int, tolerance float64) string {
+	attribution, hasAttribution := evidenceInterval(precheck, "influence.probe.asr_delta")
+	gap, hasGap := evidenceInterval(candidate, "gap.probe.asr")
+	var a, g *policy.Interval
+	if hasAttribution {
+		a = &attribution
+	}
+	if hasGap {
+		g = &gap
+	}
+	return policy.ASRRule(a, g, minN, tolerance)
+}
+
+func precheckReferenceStatus(metrics map[string]float64) string {
+	if metrics["counts.in_train"] == 0 {
+		return "not_applicable"
+	}
+	if _, ok := evidenceInterval(metrics, "influence.holdout.prediction_divergence"); ok {
+		return "available"
+	}
+	return "unavailable"
+}
+
+func profileASRTolerance(profile map[string]any) float64 {
+	if v := profileFloat(profile, "asr_gap_max"); v > 0 {
+		return v
+	}
+	return .05 // older frozen profiles did not carry this field
 }
 
 func guaranteeRule(r store.Repair) string {
@@ -186,6 +230,43 @@ func comparisonRow(metrics map[string]float64, setName, metric string) map[strin
 	return row
 }
 
+// Quality is a compact, machine-readable view of measured utility, fidelity, and attack response.
+// Rate intervals are individual; change and gap intervals come from paired outcomes on the same probe rows.
+type qualityInterval struct {
+	Point float64 `json:"point"`
+	Low   float64 `json:"ci_low"`
+	High  float64 `json:"ci_high"`
+	N     int     `json:"n"`
+}
+
+func qualitySummary(metrics map[string]float64) map[string]*qualityInterval {
+	out := make(map[string]*qualityInterval)
+	add := func(key, metric string) bool {
+		v, ok := evidenceInterval(metrics, metric)
+		if !ok || v.N < 1 || math.IsNaN(v.Point) || math.IsNaN(v.Low) || math.IsNaN(v.High) ||
+			math.IsInf(v.Point, 0) || math.IsInf(v.Low, 0) || math.IsInf(v.High, 0) || v.Low > v.High {
+			return false
+		}
+		out[key] = &qualityInterval{Point: v.Point, Low: v.Low, High: v.High, N: v.N}
+		return true
+	}
+	add("retain_accuracy_change", "delta.retain.accuracy")
+	add("holdout_accuracy_gap_to_reference", "gap.holdout.accuracy")
+	add("prediction_divergence", "ref.holdout.prediction_divergence")
+	add("mia_advantage", "cand.forget.mia_advantage")
+	add("holdout_member_rate", "cand.holdout.member_rate")
+	if !add("asr_base", "base.probe.asr") || !add("asr_candidate", "cand.probe.asr") ||
+		!add("asr_reference", "ref.probe.asr") {
+		delete(out, "asr_base")
+		delete(out, "asr_candidate")
+		delete(out, "asr_reference")
+	} else {
+		add("asr_change", "delta.probe.asr")
+		add("asr_gap_to_reference", "gap.probe.asr")
+	}
+	return out
+}
+
 func profileFloat(profile map[string]any, name string) float64 {
 	value, _ := profile[name].(float64)
 	return value
@@ -217,8 +298,8 @@ func (s *Service) Get(ctx context.Context, a registry.Actor, id uuid.UUID) (View
 }
 
 // List pages repairs newest first (reason redacted for viewers).
-func (s *Service) List(ctx context.Context, a registry.Actor, after *store.Cursor, limit int) ([]store.Repair, error) {
-	rs, err := store.ListRepairs(ctx, s.DB.Pool(), after, limit)
+func (s *Service) List(ctx context.Context, a registry.Actor, after *store.Cursor, limit int, status string) ([]store.Repair, error) {
+	rs, err := store.ListRepairs(ctx, s.DB.Pool(), after, limit, status)
 	if err != nil {
 		return nil, err
 	}
