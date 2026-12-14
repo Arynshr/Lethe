@@ -1,0 +1,6 @@
+{
+  "min_base_asr": 0.30,
+  "max_reference_asr": 0.10,
+  "min_paired_base_reference_ci_low": 0.0,
+  "min_eligible_probes": 300
+}

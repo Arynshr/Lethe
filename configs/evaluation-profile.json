@@ -1,0 +1,15 @@
+{
+  "id": "default",
+  "version": "2",
+  "min_forget_n": 10,
+  "bootstrap_b": 1000,
+  "confidence": 0.95,
+  "retain_sample": 5000,
+  "loss_margin": 0.02,
+  "divergence_margin": 0.02,
+  "mia_margin": 0.02,
+  "asr_floor": 0.1,
+  "asr_gap_max": 0.05,
+  "retain_drop_max": 0.02,
+  "reference_seeds": 1
+}

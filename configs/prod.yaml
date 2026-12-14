@@ -1,14 +1,6 @@
-# Non-secret settings only.
-listen_addr: 127.0.0.1:8080
-admission_limit_per_backend: 1
-evaluation_profile:
-  id: default
-  version: "1"
-  min_forget_n: 10
-  bootstrap_b: 1000
-  confidence: 0.95
-  retain_sample: 5000
-  loss_margin: 0.02
-  mia_margin: 0.02
-  asr_floor: 0.10
-  retain_drop_max: 0.02
+# DOCUMENTATION ONLY. The control plane does not read this file (ADR-0014): there is no YAML parser in the binary and
+# adding one is a new dependency. Real settings come from the environment (see deploy/README.md):
+#   LETHE_LISTEN_ADDR (default 127.0.0.1:8080), LETHE_ADMISSION_LIMIT (default 1)
+# The evaluation profile is a strict JSON document, loaded only when LETHE_EVALUATION_PROFILE_FILE points at it:
+#   configs/evaluation-profile.json   (identical to the built-in default; a test keeps them equal)
+# A profile is identified by (id, version). default@1 is immutable: to change a number, publish a new version.
