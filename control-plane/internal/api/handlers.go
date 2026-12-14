@@ -16,6 +16,7 @@ import (
 	"lethe/contracts"
 	"lethe/control-plane/internal/audit"
 	"lethe/control-plane/internal/auth"
+	"lethe/control-plane/internal/policy"
 	"lethe/control-plane/internal/registry"
 	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/scheduler"
@@ -46,6 +47,8 @@ func (a *app) routeTable() []Route {
 		{Method: "GET", Path: "/healthz", Chain: ChainPublic, Handler: a.healthz},
 		{Method: "GET", Path: "/readyz", Chain: ChainPublic, Handler: a.readyz},
 		{Method: "POST", Path: "/v1/auth/login", Chain: ChainPublic, BodyCap: capSmall, Limit: login, Handler: a.login},
+		u("GET", "/v1/users", "admin", 0, a.listUsers),
+		u("GET", "/v1/workers", "admin", 0, a.listWorkers),
 		u("POST", "/v1/users", "admin", capSmall, a.createUser),
 		u("POST", "/v1/workers", "admin", capSmall, a.createWorker),
 		u("POST", "/v1/workers/:id/revoke", "admin", capSmall, a.revokeWorker),
@@ -56,12 +59,17 @@ func (a *app) routeTable() []Route {
 		u("POST", "/v1/strategies/:id/disable", "admin", capSmall, a.setStrategy(false)),
 		u("POST", "/v1/projects", "operator", capSmall, a.createProject),
 		u("GET", "/v1/projects", "viewer", 0, a.listProjects),
+		u("GET", "/v1/overview", "viewer", 0, a.overview),
 		u("POST", "/v1/datasets", "operator", capSmall, a.createDataset),
+		u("GET", "/v1/datasets", "viewer", 0, a.listDatasets),
 		u("GET", "/v1/datasets/:id", "viewer", 0, a.getDataset),
+		u("GET", "/v1/datasets/:id/versions", "viewer", 0, a.listDatasetVersions),
 		{Method: "POST", Path: "/v1/datasets/:id/versions", Chain: ChainUser, Role: "operator", BodyCap: a.Cfg.MaxUploadBytes, Limit: up, Handler: a.uploadVersion},
+		u("GET", "/v1/drift-events", "viewer", 0, a.listDriftEvents),
 		{Method: "POST", Path: "/v1/drift-events", Chain: ChainUser, Role: "operator", BodyCap: a.Cfg.MaxUploadBytes, Limit: up, Handler: a.uploadDriftBatch},
 		u("GET", "/v1/dataset-versions/:id", "viewer", 0, a.getDatasetVersion),
 		u("POST", "/v1/models", "operator", capSmall, a.createModel),
+		u("GET", "/v1/models", "viewer", 0, a.listModels),
 		u("GET", "/v1/models/:id", "viewer", 0, a.getModel),
 		u("GET", "/v1/models/:id/versions", "viewer", 0, a.listModelVersions),
 		u("GET", "/v1/model-versions/:id", "viewer", 0, a.getModelVersion),
@@ -718,7 +726,7 @@ func (a *app) eligibleStrategies(c *fiber.Ctx) error {
 	items := make([]fiber.Map, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, fiber.Map{"id": row.Strategy.ID, "name": row.Strategy.Name, "version": row.Strategy.Version,
-			"eligible": row.Eligible, "reason": row.Reason, "stored_guarantee": map[bool]string{true: "exact", false: "approximate"}[row.Strategy.Exact],
+			"eligible": row.Eligible, "reason": row.Reason, "stored_guarantee": map[bool]string{true: "exact", false: "approximate"}[policy.StaticExact(row.Strategy.Name, row.Strategy.Exact)], "guarantee_basis": guaranteeBasis(row.Strategy.Name, row.Strategy.Version, row.Strategy.Exact),
 			"min_hardware": row.Strategy.MinHardware, "parameter_schema": json.RawMessage(row.ParameterSchema)})
 	}
 	return c.JSON(fiber.Map{"items": items})
@@ -756,4 +764,71 @@ func (a *app) setStrategy(enable bool) fiber.Handler {
 		}
 		return c.JSON(fiber.Map{"enabled": enable})
 	}
+}
+
+// guaranteeBasis tells the UI how a strategy's guarantee can arise without promising it: `declared_path` (exact by
+// platform-declared path, e.g. SISA), `reference_evidence` (exact only if the platform evaluation measures numerical
+// equivalence to the reference retrain, ADR-0014) or `none` (always approximate). Never a stored value.
+func guaranteeBasis(name, version string, manifestExact bool) string {
+	switch {
+	case policy.StaticExact(name, manifestExact):
+		return "declared_path"
+	case policy.NumericExactCapable(name, version, manifestExact):
+		return "reference_evidence"
+	}
+	return "none"
+}
+
+// listUsers is the admin user list: allowlisted fields only (no hash, no token, no IP). Emails are PII and the route is
+// admin-only (data-class table: emails appear only on the admin user screen).
+func (a *app) listUsers(c *fiber.Ctx) error {
+	cur, limit, err := pageParams(c)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	var us []store.User
+	if err := a.DB.Tx(ctx, func(q store.Q) (e error) { us, e = store.ListUsers(ctx, q, cur, limit); return }); err != nil {
+		return err
+	}
+	items, next := []fiber.Map{}, ""
+	for _, u := range us {
+		items = append(items, fiber.Map{"id": u.ID, "email": u.Email, "role": u.Role, "enabled": u.Enabled,
+			"system": u.ID == store.SystemUserID(), "created_at": ts(u.CreatedAt)})
+		next = store.Cursor{Ts: u.CreatedAt, Id: u.ID}.Encode()
+	}
+	if len(us) < limit {
+		next = ""
+	}
+	return c.JSON(fiber.Map{"items": items, "next_cursor": next})
+}
+
+// listWorkers is the admin worker list: identity, reported hardware hints and lifecycle only. Reported capabilities
+// are routing hints, never grants (SEC-WRK-03). No token material of any kind.
+func (a *app) listWorkers(c *fiber.Ctx) error {
+	cur, limit, err := pageParams(c)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	var ws []store.WorkerRow
+	if err := a.DB.Tx(ctx, func(q store.Q) (e error) { ws, e = store.ListWorkers(ctx, q, cur, limit); return }); err != nil {
+		return err
+	}
+	items, next := []fiber.Map{}, ""
+	for _, w := range ws {
+		item := fiber.Map{"id": w.ID, "name": w.Name, "backend_type": w.Backend, "cuda_available": w.CudaAvailable,
+			"gpu_count": w.GPUCount, "total_vram_mb": w.TotalVRAMMb, "created_at": ts(w.CreatedAt), "revoked": w.Revoked != nil}
+		if w.LastSeenAt != nil {
+			item["last_seen_at"] = ts(*w.LastSeenAt)
+		}
+		items = append(items, item)
+		next = store.Cursor{Ts: w.CreatedAt, Id: w.ID}.Encode()
+	}
+	if len(ws) < limit {
+		next = ""
+	}
+	return c.JSON(fiber.Map{"items": items, "next_cursor": next})
 }

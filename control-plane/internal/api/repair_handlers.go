@@ -169,13 +169,17 @@ func (a *app) getRepairEvidenceSnapshot(c *fiber.Ctx) error {
 }
 
 func (a *app) listRepairs(c *fiber.Ctx) error {
+	status := c.Query("status")
+	if status != "" && status != "pending_approval" {
+		return errBadRequest
+	}
 	cur, limit, err := pageParams(c)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := rctx(c, 15*time.Second)
 	defer cancel()
-	rs, err := a.Repair.List(ctx, actor(c), cur, limit)
+	rs, err := a.Repair.List(ctx, actor(c), cur, limit, status)
 	if err != nil {
 		return err
 	}

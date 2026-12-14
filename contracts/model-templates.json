@@ -1,5 +1,5 @@
 {
-  "version": "1",
+  "version": "2",
   "templates": [
     {
       "name": "logreg_softmax",
@@ -51,10 +51,6 @@
       "max_classes": 20,
       "max_parameters": 5200,
       "parameter_schema": {
-        "epochs": {"type": "integer", "minimum": 1, "maximum": 50, "default": 25},
-        "batch_size": {"type": "integer", "minimum": 1, "maximum": 512, "default": 128},
-        "learning_rate": {"type": "number", "minimum": 0.000001, "maximum": 1, "default": 0.05},
-        "l2": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.0001},
         "seed": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647, "default": 7}
       }
     }

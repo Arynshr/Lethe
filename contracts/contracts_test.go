@@ -45,6 +45,25 @@ func TestCheckEvalMetrics_NoTableFailsClosed(t *testing.T) {
 	}
 }
 
+func TestEvidenceCatalogueAcceptsSignedMembershipAndHoldoutRate(t *testing.T) {
+	c, err := Metrics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]float64{}
+	for _, name := range []string{"base.retain.accuracy", "cand.retain.accuracy", "ref.retain.accuracy",
+		"delta.retain.accuracy", "ref.holdout.prediction_divergence", "cand.forget.mia_advantage",
+		"cand.holdout.member_rate"} {
+		m[name], m[name+".ci_low"], m[name+".ci_high"], m[name+".n"] = .1, .05, .15, 100
+	}
+	m["cand.forget.mia_advantage"] = -.2
+	m["cand.forget.mia_advantage.ci_low"] = -.3
+	m["cand.forget.mia_advantage.ci_high"] = -.1
+	if err := c.CheckEvidenceMetrics(m); err != nil {
+		t.Fatalf("signed evidence rejected: %v", err)
+	}
+}
+
 func TestWorkerFailCodes_Retryability(t *testing.T) {
 	e, err := Default()
 	if err != nil {

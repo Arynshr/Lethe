@@ -52,11 +52,11 @@ type Config struct {
 
 // EvaluationProfile is non-secret, frozen into each evaluation job at creation (R-STAT).
 type EvaluationProfile struct {
-	ID, Version                          string
-	MinForgetN, BootstrapB, RetainSample int
-	ReferenceSeeds                       int
-	Confidence, LossMargin, MIAMargin    float64
-	ASRFloor, RetainDropMax              float64
+	ID, Version                                         string
+	MinForgetN, BootstrapB, RetainSample                int
+	ReferenceSeeds                                      int
+	Confidence, LossMargin, MIAMargin, DivergenceMargin float64
+	ASRFloor, ASRGapMax, RetainDropMax                  float64
 }
 
 // Env reads one variable; entry points pass it to loaders so os.Getenv stays inside config.
@@ -80,8 +80,7 @@ func Load(getenv func(string) string) (Config, error) {
 		StaleAfter:     90 * time.Second,
 		SweepInterval:  15 * time.Second,
 		MaxRuntimeMs:   map[string]int{"train": 600000, "unlearn": 3600000, "evaluate": 600000, "drift_check": 600000},
-		Evaluation: EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000,
-			RetainSample: 5000, Confidence: .95, LossMargin: .02, MIAMargin: .02, ASRFloor: .10, RetainDropMax: .02, ReferenceSeeds: 1},
+		Evaluation:     DefaultEvaluationProfile(),
 	}
 	if v := getenv("TRUSTED_PROXIES"); v != "" {
 		for _, p := range strings.Split(v, ",") {
@@ -112,6 +111,13 @@ func Load(getenv func(string) string) (Config, error) {
 			errs = append(errs, errors.New("LETHE_ADMISSION_LIMIT must be 1..1000"))
 		} else {
 			c.AdmissionLimit = n
+		}
+	}
+	if v := getenv("LETHE_EVALUATION_PROFILE_FILE"); v != "" {
+		if p, err := loadProfileFile(v, c.Evaluation); err != nil {
+			errs = append(errs, err)
+		} else {
+			c.Evaluation = p
 		}
 	}
 	if v := getenv("LETHE_REFERENCE_SEEDS"); v != "" {

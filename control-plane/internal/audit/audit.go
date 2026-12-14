@@ -60,6 +60,7 @@ const (
 	InfluencePrecheckCompleted   = "influence_precheck_completed"
 	RepairAttemptCreated         = "repair_attempt_created"
 	CandidateEvaluationCompleted = "candidate_evaluation_completed"
+	GuaranteeEstablished         = "guarantee_established" // measured exactness (ADR-0014); basis is an enum
 
 	// Phase 3: drift. Enums and booleans only.
 	DriftSubmit   = "drift_submit"
@@ -81,10 +82,10 @@ var allowed = map[string][]string{
 	RepairReject: {}, RepairInfeasible: {"code"}, RepairFailed: {"code"}, RepairEvaluated: {},
 	PlanDenied: {"code", "attempt"}, ForgetApplied: {"guarantee", "path_taken", "forgotten", "unknown", "already_forgotten", "evidence_sha256"},
 	RollbackApplied: {}, ModelPromote: {}, PolicyIndeterminate: {"reason"},
-	DriftSubmit: {"backend_type"}, DriftDetected: {"triggered", "repair"},
+	DriftSubmit: {"backend_type"}, DriftDetected: {"triggered", "repair", "recommendation", "basis", "degraded"},
 	DatasetValidationCompleted:  {"status", "row_count", "error_count"},
 	BaselineEvaluationCompleted: {}, InfluencePrecheckCompleted: {"outcome"},
-	RepairAttemptCreated: {"attempt_no"}, CandidateEvaluationCompleted: {},
+	RepairAttemptCreated: {"attempt_no"}, CandidateEvaluationCompleted: {}, GuaranteeEstablished: {"basis", "guarantee"},
 }
 
 // Actions lists every action name (for the wording lint).
