@@ -70,13 +70,17 @@ PYBIN=$(uv run --project worker-runtime python -c 'import sys; print(sys.executa
 ( set -a; . "$W/.env.worker"; set +a
   LETHE_API_URL="$API" LETHE_INSECURE_LOCAL=1 LETHE_WORKDIR="$W/work" exec setsid "$PYBIN" -m lethe_worker >"$W/worker.log" 2>&1 ) & demo_process_track "$!" worker
 
-# Synthetic planted-poison data, generated now (SEC-DATA-12). ID file is 0600 and removed on exit.
-uv run --project worker-runtime python scripts/generate_synthetic.py "$W/poison.parquet" --manifest "$W/poison.json" --seed 7 --rows 600 --poison-fraction 0.05
-python3 - "$W/poison.json" "$W/ids.txt" "$W/probe.json" <<'PY'
+# Generate the in-distribution S1 fixture at test time. It provides several hundred
+# eligible holdout probes for the frozen five-point ASR tolerance.
+PYTHONPATH=demo-assets/lethe-demo-assets-v2/tools uv run --project worker-runtime python - "$W/poison.parquet" "$W/ids.txt" "$W/probe.json" <<'PY'
 import json, pathlib, sys
-m = json.loads(pathlib.Path(sys.argv[1]).read_text())
-pathlib.Path(sys.argv[2]).write_text("\n".join(m["label_flip_ids"] + m["backdoor_ids"]) + "\n")
-pathlib.Path(sys.argv[3]).write_text(json.dumps(m["backdoor_probe"]))
+import numpy as np
+import generate_demo_assets as G
+d = G.make("blobs_backdoor", G.SEED)
+G.write_parquet(pathlib.Path(sys.argv[1]), d["ids"], d["y"], d["split"], d["X"], np.random.default_rng(G.SEED + 1))
+pathlib.Path(sys.argv[2]).write_text("\n".join(d["ids"][i] for i in np.flatnonzero(d["bd"])) + "\n")
+b = d["cfg"]["bd"]
+pathlib.Path(sys.argv[3]).write_text(json.dumps({"feature_indices": b["idx"], "values": b["vals"], "target_class": b["target"]}))
 PY
 chmod 600 "$W/ids.txt"; CANARY=$(head -1 "$W/ids.txt")
 
@@ -90,7 +94,7 @@ http POST "/v1/datasets/$DS/versions" "$OP" "@$W/poison.parquet"; expect 201 "pa
 wait_for "dataset validation valid (server-derived)" 120 "/v1/dataset-versions/$DSV" "$OP" "d['validation_status']=='valid'"
 
 http GET /v1/model-templates "$OP"
-PARAMS=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); t=[t for t in d['templates'] if t['name']=='logreg_softmax'][0]; p={k:(r.get('default', (r.get('enum') or [''])[0])) for k,r in t['parameter_schema'].items()}; p.update(max_iter=100, shard_delay_ms=0, shards=0); print(json.dumps(p))")
+PARAMS=$(echo "$BODY" | python3 -c "import sys,json; d=json.load(sys.stdin); t=[t for t in d['templates'] if t['name']=='logreg_softmax'][0]; p={k:(r.get('default', (r.get('enum') or [''])[0])) for k,r in t['parameter_schema'].items()}; p.update(epochs=40,batch_size=128,learning_rate=0.05,l2=0.0001,seed=20261124,max_iter=100,shard_delay_ms=0,shards=0); print(json.dumps(p))")
 http POST /v1/experiments "$OP" "{\"project_id\":\"$PROJ\",\"model_id\":\"$MODEL\",\"dataset_version_id\":\"$DSV\",\"backend_type\":\"local\",\"template_name\":\"logreg_softmax\",\"template_version\":\"$TPL\",\"training_mode\":\"standard\",\"params\":$PARAMS}" -H 'Idempotency-Key: ev-train-1'
 expect 202 "train submitted"; JOB=$(echo "$BODY" | py "d['job_id']")
 wait_for "train job succeeded" 300 "/v1/jobs/$JOB" "$OP" "d['status']=='succeeded'"
@@ -113,9 +117,10 @@ wait_for "gaussian_nb baseline recorded" 300 "/v1/model-versions/$NBVER/evaluati
 http POST "/v1/model-versions/$NBVER/promote" "$ADA"; [ "$CODE" = 200 ] || [ "$CODE" = 204 ] || fail "gaussian_nb promote: $CODE $BODY"; ok "gaussian_nb model promoted"
 http GET "/v1/model-versions/$NBVER/eligible-strategies?required_guarantee=any" "$OP"; expect 200 "gaussian_nb eligible strategies"
 [ "$(echo "$BODY" | py "{i['name']:(i['eligible'], i['reason']) for i in d['items'] if i['name'] in ('nb_decrement','gradient_reversal','fisher_diag','sisa')} == {'nb_decrement': (True, ''), 'gradient_reversal': (False, 'template_incompatible'), 'fisher_diag': (False, 'template_incompatible'), 'sisa': (False, 'template_incompatible')}")" = True ] || fail "gaussian_nb eligibility is wrong: $(echo "$BODY" | py "[(i['name'], i['eligible'], i['reason']) for i in d['items']]")"
-[ "$(echo "$BODY" | py "[i['stored_guarantee'] for i in d['items'] if i['name']=='nb_decrement'][0]")" = approximate ] || fail "nb_decrement must be stored approximate until ADR-0013 is approved"
+[ "$(echo "$BODY" | py "[i['stored_guarantee'] for i in d['items'] if i['name']=='nb_decrement'][0]")" = approximate ] || fail "nb_decrement is never exact before evidence"
+[ "$(echo "$BODY" | py "[i['guarantee_basis'] for i in d['items'] if i['name']=='nb_decrement'][0]")" = reference_evidence ] || fail "nb_decrement guarantee basis must be reference_evidence (ADR-0014)"
 NBSTRAT=$(echo "$BODY" | py "[i['id'] for i in d['items'] if i['name']=='nb_decrement'][0]")
-ok "gaussian_nb: only nb_decrement eligible, stored guarantee approximate"
+ok "gaussian_nb: only nb_decrement eligible; approximate until the reference retrain measures equivalence"
 http GET "/v1/model-versions/$NBVER/eligible-strategies?required_guarantee=exact" "$OP"; expect 200 "gaussian_nb eligibility for required_guarantee=exact"
 echo "$BODY" | py "[i['reason'] for i in d['items'] if i['name']=='nb_decrement'][0]" | grep -qx guarantee_unmet || fail "an approximate path must not satisfy required_guarantee=exact"
 ok "required_guarantee=exact is never satisfied by nb_decrement"
@@ -137,8 +142,11 @@ chmod 600 "$W/nb-forget.json"
 http POST /v1/repair-requests "$ADA" "@$W/nb-forget.json" -H 'Idempotency-Key: ev-forget-nb'; expect 202 "gaussian_nb forget accepted"
 NBRID=$(echo "$BODY" | py "d['id']")
 wait_for "nb_decrement reaches pending_approval" 300 "/v1/repair-requests/$NBRID" "$ADA" "d['status']=='pending_approval'"
-[ "$(echo "$BODY" | py "d['path_taken']=='nb_decrement' and d['guarantee']=='approximate' and bool(d['candidate_model_version_id'])")" = True ] || fail "nb_decrement candidate is incomplete"
-ok "nb_decrement executed by the worker and produced an approximate candidate"
+[ "$(echo "$BODY" | py "d['path_taken']=='nb_decrement' and d['guarantee']=='exact' and bool(d['candidate_model_version_id'])")" = True ] || fail "nb_decrement candidate must be exact after measured equivalence (ADR-0014): $(echo "$BODY" | py "(d['path_taken'], d['guarantee'])")"
+ok "nb_decrement executed by the worker; guarantee established as exact by measured equivalence to the reference retrain"
+http GET "/v1/repair-requests/$NBRID/evidence" "$ADA"; expect 200 "nb evidence report"
+echo "$BODY" | py "d['candidate']['guarantee']=='exact' and 'approximate_guarantee' not in d['residual_risk'] and d['reference']['status']=='available'" | grep -q True || fail "nb evidence must show exact with an available reference"
+ok "nb evidence: exact, reference available, no approximate_guarantee risk"
 http POST "/v1/repair-requests/$NBRID/reject" "$ADB" '{}'; expect 204 "gaussian_nb candidate rejected without moving dataset head"
 
 # GPU-only strategies are visible but never eligible/queued.
@@ -159,7 +167,9 @@ wait_for "repair reaches pending_approval" 900 "/v1/repair-requests/$RID" "$ADA"
 CAND=$(echo "$BODY" | py "d['candidate_model_version_id']")
 http GET "/v1/repair-requests/$RID/evidence" "$OP"; expect 200 "evidence report"
 [ "$(echo "$BODY" | py "d['profile'].get('reference_seeds', 1)")" = "${LETHE_REFERENCE_SEEDS:-1}" ] || fail "evidence profile did not freeze the configured reference seed count"
-[ "$(echo "$BODY" | py "d['influence_precheck']['outcome'] in ('influence_detected','inconclusive')")" = True ] || fail "planted backdoor pre-check outcome is wrong"
+VALIDITY_CONFIG=configs/demo-evidence-validity.json
+[ "$(echo "$BODY" | python3 -c 'import json,sys; d=json.load(sys.stdin); c=json.load(open(sys.argv[1])); m=d["influence_precheck"]["metrics"]; print(d["influence_precheck"]["outcome"]=="influence_detected" and m["base.probe.asr"]>=c["min_base_asr"] and m["ref.probe.asr"]<=c["max_reference_asr"] and m["influence.probe.asr_delta.ci_low"]>c["min_paired_base_reference_ci_low"] and m["influence.probe.asr_delta.n"]>=c["min_eligible_probes"])' "$VALIDITY_CONFIG")" = True ] || fail "S1 fixture failed frozen attribution thresholds"
+[ "$(echo "$BODY" | py "next(r['state'] for r in d['rules'] if r['id']=='attack_success_rate') != 'unavailable' and d['quality']['asr_change']['point'] < 0")" = True ] || fail "candidate ASR did not move directionally on an attributed probe"
 [ "$(echo "$BODY" | py "'source data not purged' in d['statement'] and bool(d['reference']['status'])")" = True ] || fail "evidence report incomplete"
 for bad in erased compliant "$CANARY"; do echo "$BODY" | grep -qi -- "$bad" && fail "evidence contains forbidden text"; done; ok "evidence allowlisted, wording and ID-canary clean"
 
@@ -211,7 +221,7 @@ ok "S5: unjustified statistical request → infeasible (no_detectable_influence)
 http GET "/v1/repair-requests/$RID/evidence/snapshot" "$OP"; [ "$(echo "$BODY" | py "d['sha256']")" = "$SNAPSHA" ] || fail "snapshot changed after replayed approval"; ok "snapshot immutable across replay"
 http GET "/v1/audit-logs?limit=200" "$ADA"; expect 200 "audit log"
 echo "$BODY" | grep -q "$SNAPSHA" || fail "forget_applied audit does not carry the snapshot digest"; ok "audit carries snapshot digest"
-for a in dataset_validation_completed baseline_evaluation_completed influence_precheck_completed candidate_evaluation_completed repair_approve forget_applied; do
+for a in dataset_validation_completed baseline_evaluation_completed influence_precheck_completed candidate_evaluation_completed guarantee_established repair_approve forget_applied; do
   echo "$BODY" | grep -q "$a" || fail "audit action missing: $a"; done; ok "audit trail complete"
 grep -q -- "$CANARY" "$W/server.log" "$W/worker.log" && fail "sample-ID canary leaked into logs"; ok "sample-ID canary absent from server and worker logs"
 echo "EVIDENCE DEMO PASS"

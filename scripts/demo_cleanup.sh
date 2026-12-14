@@ -18,7 +18,7 @@ if ! "${COMPOSE[@]}" ps --status running --services | grep -qx postgres; then
 	exit 1
 fi
 
-# A fresh database has nothing to release; demo.sh applies migrations afterward.
+# A fresh database has nothing to release; each demo applies migrations afterward.
 if [ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d lethe -qAtc \
 	"SELECT to_regclass('public.jobs') IS NOT NULL")" != t ]; then
 	echo "demo cleanup: no admission queue yet"
