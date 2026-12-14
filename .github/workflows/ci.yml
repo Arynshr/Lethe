@@ -40,6 +40,49 @@ jobs:
       - run: make fuzz-smoke
       - name: Evidence-first MVP exit demo (real server + worker)
         run: make demo-evidence
+      - name: Drift routing and kill -9 recovery demos (real server + worker)
+        run: make demo-drift demo-fault
       - name: Stop services
         if: always()
         run: test ! -f .env || make down
+  # Browser exit gate (E4): the embedded UI against a real control plane, worker and Postgres, driven by Playwright.
+  # Separate from `check` on purpose: it was added without being run on a runner with browsers, so keep it out of the
+  # required checks until it has been green once; then require it.
+  ui-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Normalize POSTGRES_IMAGE (repo variable, digest-pinned per SEC-SUP-06)
+        env:
+          RAW_POSTGRES_IMAGE: ${{ vars.POSTGRES_IMAGE }}
+        run: |
+          image=$(printf '%s' "$RAW_POSTGRES_IMAGE" | tr -d '[:space:]')
+          if [[ ! "$image" =~ ^([a-z0-9._:/-]+/)?postgres:[0-9][0-9A-Za-z._-]*@sha256:[0-9a-f]{64}$ ]]; then
+            echo "POSTGRES_IMAGE repository variable must be a digest-pinned postgres image" >&2
+            exit 1
+          fi
+          echo "POSTGRES_IMAGE=$image" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: { go-version-file: go.mod }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: (cd worker-runtime && uv sync --frozen) && (cd frontend && npm ci --ignore-scripts)
+      - name: Install the browser (the only step that downloads one)
+        run: cd frontend && npx playwright install --with-deps chromium
+      - run: make setup && make dev && make migrate && make build-ui
+      - name: Start control plane and worker
+        run: |
+          mkdir -p .data
+          nohup make serve > .data/serve.log 2>&1 &
+          for _ in $(seq 1 60); do curl -fsS http://127.0.0.1:8080/readyz >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/readyz >/dev/null
+          make demo-setup
+          nohup make worker-host > .data/worker.log 2>&1 &
+      - run: make demo-ui
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: playwright-traces, path: frontend/test-results, if-no-files-found: ignore }
+      - name: Stop services
+        if: always()
+        run: pkill -f 'cmd/server serve' || true; test ! -f .env || make down
