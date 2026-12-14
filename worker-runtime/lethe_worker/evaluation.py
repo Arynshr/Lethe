@@ -6,11 +6,11 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
-from safetensors.numpy import load
 
 from lethe_worker.datareader import Rows
 from lethe_worker.errors import InvalidResultError
 from lethe_worker.reference_cache import REFERENCE_CACHE
+from lethe_worker.serialization import bounded_load as load
 from lethe_worker.statistics import classification_statistics, classification_values, percentile_interval
 from lethe_worker.templates import Params, probabilities, train
 
@@ -161,6 +161,33 @@ def _interval(
     result.update({name: point, f"{name}.ci_low": low, f"{name}.ci_high": high, f"{name}.n": float(n)})
 
 
+def _two_sample_interval(
+    result: dict[str, float],
+    name: str,
+    left: np.ndarray,
+    right: np.ndarray,
+    *,
+    seed: int,
+    samples: int,
+    confidence: float,
+) -> None:
+    rng = np.random.default_rng(seed)
+    estimates = np.empty(samples, dtype=np.float64)
+    for i in range(samples):
+        estimates[i] = (
+            left[rng.integers(0, len(left), len(left))].mean() - right[rng.integers(0, len(right), len(right))].mean()
+        )
+    lo, hi = np.quantile(estimates, [(1 - confidence) / 2, 1 - (1 - confidence) / 2])
+    result.update(
+        {
+            name: float(left.mean() - right.mean()),
+            f"{name}.ci_low": float(lo),
+            f"{name}.ci_high": float(hi),
+            f"{name}.n": float(min(len(left), len(right))),
+        }
+    )
+
+
 def influence_precheck(
     model: bytes,
     forgotten: Rows,
@@ -171,6 +198,10 @@ def influence_precheck(
     bootstrap_b: int,
     confidence: float,
     probe: tuple[list[int], list[float], int] | None = None,
+    template: str | None = None,
+    parameters: Params | None = None,
+    reference_identity: tuple[str, str] | None = None,
+    reference_rows: Rows | None = None,
 ) -> dict[str, float]:
     """Aggregate-only pre-check evidence; MIA remains explicitly a weak signal."""
     result: dict[str, float] = {}
@@ -219,30 +250,69 @@ def influence_precheck(
             }
         )
     threshold = float(np.median(losses["retain"]))
-    mia_samples = (losses["forget"] <= threshold).astype(np.float64)
-    point, low, high, n = percentile_interval(
-        mia_samples,
-        lambda sample: abs(float(np.mean(sample)) - 0.5),
-        seed=seed + 200,
+    forget_member = (losses["forget"] <= threshold).astype(np.float64)
+    holdout_member = (losses["holdout"] <= threshold).astype(np.float64)
+    _interval(
+        result, "base.forget.member_rate", forget_member, seed=seed + 200, samples=bootstrap_b, confidence=confidence
+    )
+    _interval(
+        result, "base.holdout.member_rate", holdout_member, seed=seed + 201, samples=bootstrap_b, confidence=confidence
+    )
+    _two_sample_interval(
+        result,
+        "influence.mia_advantage",
+        forget_member,
+        holdout_member,
+        seed=seed + 202,
         samples=bootstrap_b,
         confidence=confidence,
     )
-    result.update(
-        {
-            "influence.mia_advantage": point,
-            "influence.mia_advantage.ci_low": low,
-            "influence.mia_advantage.ci_high": high,
-            "influence.mia_advantage.n": float(n),
-        }
-    )
+    reference: bytes | None = None
+    if template is not None and parameters is not None:
+        training_rows = reference_rows if reference_rows is not None else retained
+        try:
+            reference = REFERENCE_CACHE.get_or_train(
+                template,
+                training_rows.x,
+                training_rows.y,
+                parameters,
+                lambda: train(template, training_rows.x, training_rows.y, parameters)[0],  # type: ignore[arg-type]
+                identity=reference_identity,
+            )
+        except InvalidResultError:
+            reference = None  # bounded or invalid retrain: the policy records inconclusive, never no influence
+        if reference is not None:
+            base_prob = probabilities(model, holdout.x)
+            ref_prob = probabilities(reference, holdout.x)
+            divergence = 0.5 * np.abs(base_prob - ref_prob).sum(axis=1)
+            _interval(
+                result,
+                "influence.holdout.prediction_divergence",
+                divergence,
+                seed=seed + 203,
+                samples=bootstrap_b,
+                confidence=confidence,
+            )
     if probe is not None:
         indices, values, target = probe
         eligible = holdout.y != target
+        result["counts.probe_eligible"] = float(np.count_nonzero(eligible))
         if eligible.any():
             triggered = holdout.x[eligible].copy()
             triggered[:, indices] = np.asarray(values, dtype=np.float32)
             asr = (np.argmax(probabilities(model, triggered), axis=1) == target).astype(np.float64)
             _interval(result, "base.probe.asr", asr, seed=seed + 300, samples=bootstrap_b, confidence=confidence)
+            if reference is not None:
+                ref_asr = (np.argmax(probabilities(reference, triggered), axis=1) == target).astype(np.float64)
+                _interval(result, "ref.probe.asr", ref_asr, seed=seed + 301, samples=bootstrap_b, confidence=confidence)
+                _interval(
+                    result,
+                    "influence.probe.asr_delta",
+                    asr - ref_asr,
+                    seed=seed + 302,
+                    samples=bootstrap_b,
+                    confidence=confidence,
+                )
     return result
 
 
@@ -290,6 +360,7 @@ def candidate_evaluation(
     confidence: float,
     probe: tuple[list[int], list[float], int] | None = None,
     reference_seeds: int = 1,
+    reference_identity: tuple[str, str] | None = None,
 ) -> dict[str, float]:
     """Compare base/candidate with ephemeral reference retrain(s); only aggregate evidence is returned.
 
@@ -307,6 +378,7 @@ def candidate_evaluation(
             retained.y,
             seeded,
             lambda seeded=seeded: train(template, retained.x, retained.y, seeded)[0],  # type: ignore[arg-type]
+            identity=reference_identity,
         )
         runs.append(
             _candidate_with_reference(
@@ -380,20 +452,38 @@ def _candidate_with_reference(
             )
             offset += 1
     rng = np.random.default_rng(seed + 800)
+    threshold = float(np.median(per_sample[("base", "retain", "log_loss")]))
     for subject in models:
         forget_loss = per_sample[(subject, "forget", "log_loss")]
-        retain_loss = per_sample[(subject, "retain", "log_loss")]
-        threshold = float(np.median(retain_loss))
-        membership = (forget_loss <= threshold).astype(np.float64)
-        point, low, high, n = percentile_interval(
-            membership,
-            lambda sample: abs(float(np.mean(sample)) - 0.5),
+        holdout_loss = per_sample[(subject, "holdout", "log_loss")]
+        forget_member = (forget_loss <= threshold).astype(np.float64)
+        holdout_member = (holdout_loss <= threshold).astype(np.float64)
+        _interval(
+            result,
+            f"{subject}.forget.member_rate",
+            forget_member,
             seed=seed + offset,
             samples=bootstrap_b,
             confidence=confidence,
         )
-        prefix = f"{subject}.forget.mia_advantage"
-        result.update({prefix: point, f"{prefix}.ci_low": low, f"{prefix}.ci_high": high, f"{prefix}.n": float(n)})
+        _interval(
+            result,
+            f"{subject}.holdout.member_rate",
+            holdout_member,
+            seed=seed + offset + 1,
+            samples=bootstrap_b,
+            confidence=confidence,
+        )
+        _two_sample_interval(
+            result,
+            f"{subject}.forget.mia_advantage",
+            forget_member,
+            holdout_member,
+            seed=seed + offset + 2,
+            samples=bootstrap_b,
+            confidence=confidence,
+        )
+        offset += 3
         gaps = np.empty(bootstrap_b, dtype=np.float64)
         forget_accuracy = per_sample[(subject, "forget", "accuracy")]
         holdout_accuracy = per_sample[(subject, "holdout", "accuracy")]
@@ -428,12 +518,24 @@ def _candidate_with_reference(
         if eligible.any():
             triggered = holdout.x[eligible].copy()
             triggered[:, indices] = np.asarray(values, dtype=np.float32)
+            asr_samples: dict[str, np.ndarray] = {}
             for subject, model in models.items():
                 asr = (np.argmax(probabilities(model, triggered), axis=1) == target).astype(np.float64)
+                asr_samples[subject] = asr
                 _interval(
                     result,
                     f"{subject}.probe.asr",
                     asr,
+                    seed=seed + offset,
+                    samples=bootstrap_b,
+                    confidence=confidence,
+                )
+                offset += 1
+            for subject, left, right in (("delta", "cand", "base"), ("gap", "cand", "ref")):
+                _interval(
+                    result,
+                    f"{subject}.probe.asr",
+                    asr_samples[left] - asr_samples[right],
                     seed=seed + offset,
                     samples=bootstrap_b,
                     confidence=confidence,

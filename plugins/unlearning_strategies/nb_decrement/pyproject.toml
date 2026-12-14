@@ -1,6 +1,6 @@
 [project]
 name = "lethe-nb-decrement"
-version = "1.0.0"
+version = "1.1.0"
 description = "exact decremental removal for Gaussian naive Bayes (sufficient-statistics subtraction)"
 requires-python = ">=3.11"
 dependencies = ["lethe-unlearning-numpy", "safetensors"]

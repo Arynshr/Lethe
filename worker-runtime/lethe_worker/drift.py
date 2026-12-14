@@ -30,7 +30,7 @@ def bounded(x: NDArray[np.floating]) -> NDArray[np.floating]:
 
 def load_batch(data: bytes) -> NDArray[np.float32]:
     """Parse an uploaded drift batch (safetensors, tensor X, optional y). Checksum is verified by the caller first."""
-    from safetensors.numpy import load  # local import keeps this module importable without the wheel
+    from lethe_worker.serialization import bounded_load as load
 
     try:
         t = load(data)
@@ -42,6 +42,76 @@ def load_batch(data: bytes) -> NDArray[np.float32]:
     if x.dtype != np.float32 or x.ndim != 2:
         raise InvalidResultError("batch tensor has wrong dtype or shape")
     return x
+
+
+def load_batch_xy(data: bytes) -> tuple[NDArray[np.float32], NDArray[np.int64] | None]:
+    """Like `load_batch` but also returns the optional integer labels `y` (1-D, one per row, non-negative)."""
+    from lethe_worker.serialization import bounded_load as load
+
+    x = load_batch(data)
+    try:
+        t = load(data)
+    except Exception as e:  # noqa: BLE001
+        raise InvalidResultError("batch is not valid safetensors") from e
+    if "y" not in t:
+        return x, None
+    y = t["y"]
+    if (
+        y.dtype.kind != "i"
+        or y.dtype.itemsize not in (4, 8)
+        or y.ndim != 1
+        or y.shape[0] != x.shape[0]
+        or (y.size and int(y.min()) < 0)
+    ):
+        raise InvalidResultError("batch labels have wrong dtype, shape or values")
+    return x, y.astype(np.int64)
+
+
+MAX_EVAL_SAMPLES = 50_000  # bounds the bootstrap; a deterministic stride keeps the rows paired
+
+
+def _accuracy_values(probabilities: NDArray[np.floating], y: NDArray[np.int64]) -> NDArray[np.float64]:
+    if probabilities.ndim != 2 or probabilities.shape[0] != y.shape[0]:
+        raise InvalidResultError("model output does not match the batch")
+    if int(y.max()) >= probabilities.shape[1]:
+        raise InvalidResultError("batch has a label outside the model's classes")
+    return (np.argmax(probabilities, axis=1) == y).astype(np.float64)
+
+
+def labelled_comparison(
+    current_probabilities: NDArray[np.floating],
+    rollback_probabilities: NDArray[np.floating] | None,
+    y: NDArray[np.int64],
+    *,
+    seed: int,
+    samples: int,
+    confidence: float,
+) -> dict[str, float]:
+    """Aggregate accuracy of the current model (and rollback target) on a labelled batch, plus a paired bootstrap
+    interval of (rollback - current) accuracy. Only aggregates leave the worker; per-sample values never do.
+
+    The paired difference is what matters for a rollback decision: both models see exactly the same rows, so the
+    interval measures the models, not the batch.
+    """
+    from lethe_worker.statistics import percentile_interval
+
+    if y.shape[0] < MIN_SAMPLES:
+        raise InvalidResultError("labelled batch is too small")
+    stride = -(-y.shape[0] // MAX_EVAL_SAMPLES)
+    y = y[::stride]
+    current = _accuracy_values(current_probabilities[::stride], y)
+    out: dict[str, float] = {"batch.n": float(y.shape[0]), "batch.current.accuracy": float(current.mean())}
+    if rollback_probabilities is None:
+        return out
+    rollback = _accuracy_values(rollback_probabilities[::stride], y)
+    point, low, high, _ = percentile_interval(
+        rollback - current, lambda v: float(np.mean(v)), seed=seed, samples=samples, confidence=confidence
+    )
+    out["batch.rollback.accuracy"] = float(rollback.mean())
+    out["batch.delta.accuracy"] = point
+    out["batch.delta.accuracy.ci_low"] = low
+    out["batch.delta.accuracy.ci_high"] = high
+    return out
 
 
 @dataclass(frozen=True)

@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from safetensors.numpy import load
 
 from lethe_worker import naive_bayes
 from lethe_worker.errors import InvalidResultError
+from lethe_worker.serialization import bounded_load as load
 from lethe_worker.serialization import canonical_save
 
 TemplateName = Literal["logreg_softmax", "mlp_small", "gaussian_nb"]

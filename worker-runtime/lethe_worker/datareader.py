@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import numpy as np
-from safetensors.numpy import load
 
 from lethe_worker.errors import InvalidResultError
 from lethe_worker.parquet_data import load_parquet
+from lethe_worker.serialization import bounded_load as load
 
 MAX_ROWS = 1_000_000
 MAX_COLS = 1024

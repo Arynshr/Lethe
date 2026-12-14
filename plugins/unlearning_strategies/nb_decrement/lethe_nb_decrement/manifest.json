@@ -1,10 +1,10 @@
 {
   "name": "nb_decrement",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api_version": "v1",
   "manifest_schema_version": "v2",
   "min_hardware": "cpu",
-  "exact_unlearning": false,
+  "exact_unlearning": true,
   "supported_metrics": ["strategy_steps", "forget_loss", "retain_loss"],
   "compatible_templates": ["gaussian_nb@1"],
   "compatible_training_modes": ["standard"],
@@ -21,7 +21,7 @@
       "strategy": {
         "type": "object",
         "required": ["name", "version"],
-        "properties": {"name": {"const": "nb_decrement"}, "version": {"const": "1.0.0"}}
+        "properties": {"name": {"const": "nb_decrement"}, "version": {"const": "1.1.0"}}
       },
       "strategy_params": {"type": "object", "maxProperties": 0}
     }

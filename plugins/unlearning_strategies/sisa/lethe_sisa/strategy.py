@@ -14,7 +14,7 @@ from importlib import resources
 from typing import Any, cast
 
 import numpy as np
-from safetensors.numpy import load
+from lethe_sisa.serialization import bounded_load as load
 from lethe_sisa.serialization import canonical_save
 
 MAX_ROWS = 1_000_000

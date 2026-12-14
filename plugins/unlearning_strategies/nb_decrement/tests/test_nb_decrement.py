@@ -47,13 +47,15 @@ def fixture(classes: int = 3, per: int = 80) -> tuple[bytes, Rows]:
     return model, Rows(x, y, np.arange(len(y), dtype=np.int64), len(y))
 
 
-def test_manifest_declares_bounded_compatibility_and_is_not_yet_exact() -> None:
+def test_manifest_declares_bounded_compatibility_and_numeric_exactness() -> None:
     manifest = NbDecrement().describe()
     assert manifest["compatible_templates"] == ["gaussian_nb@1"] and manifest["compatible_training_modes"] == [
         "standard"
     ]
     assert manifest["manifest_schema_version"] == "v2" and manifest["parameter_schema"] == {}
-    assert manifest["exact_unlearning"] is False  # stays approximate until ADR-0013 decision is approved
+    # 1.1.0 declares exactness, but the platform stores `exact` only when the reference-retrain evaluation measures
+    # equivalence (ADR-0014). The declaration alone never makes a repair exact.
+    assert manifest["exact_unlearning"] is True and manifest["version"] == "1.1.0"
 
 
 def test_output_equals_retraining_on_the_remaining_rows_and_is_canonical() -> None:

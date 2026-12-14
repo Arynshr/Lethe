@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from safetensors.numpy import load
 
 from lethe_worker.errors import InvalidResultError
+from lethe_worker.serialization import bounded_load as load
 from lethe_worker.templates import Params
 from lethe_worker.templates import train as train_template
 

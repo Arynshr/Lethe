@@ -165,15 +165,18 @@ class EvaluateSpec(_Wire):
 
 
 class EvaluationProfile(_Wire):
-    id: Literal["default"]
-    version: Literal["1"]
+    # (id, version) identifies a profile; the control plane guarantees one meaning per pair (default@1 is immutable).
+    id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
+    version: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,3}$")]
     min_forget_n: Annotated[int, Field(ge=1, le=10_000)]
     bootstrap_b: Annotated[int, Field(ge=1, le=2_000)]
     confidence: Annotated[float, Field(gt=0.0, lt=1.0)]
     retain_sample: Annotated[int, Field(ge=1, le=5_000)]
     loss_margin: Annotated[float, Field(ge=0.0)]
+    divergence_margin: Annotated[float, Field(gt=0.0, le=1.0)] = 0.02
     mia_margin: Annotated[float, Field(ge=0.0, le=0.5)]
     asr_floor: Annotated[float, Field(ge=0.0, le=1.0)]
+    asr_gap_max: Annotated[float, Field(gt=0.0, le=1.0)] = 0.05
     retain_drop_max: Annotated[float, Field(ge=0.0, le=1.0)]
     reference_seeds: Annotated[int, Field(ge=1, le=5)] = 1  # absent from older control planes: single reference
 
@@ -190,6 +193,7 @@ class EvaluateSpecV2(_Wire):
     repair_id: UUID | None = None
     model_id: UUID | None = None
     model_version_id: UUID | None = None
+    reference_base_model_version_id: UUID | None = None
     dataset_version_id: UUID
     dataset: DatasetRef
     base_model: ArtifactRef | None = None
@@ -207,7 +211,7 @@ class EvaluateSpecV2(_Wire):
 
 
 class DriftSpec(_Wire):
-    """`drift_check.v1`: KS of the head-dataset reference against an uploaded batch; metrics only, no output slots."""
+    """`drift_check.v1/v2`: KS of the head reference against an uploaded batch; v2 adds a labelled model comparison."""
 
     kind: Literal["drift_check"]
     project_id: UUID
@@ -219,3 +223,10 @@ class DriftSpec(_Wire):
     alpha: Annotated[float, Field(gt=0.0, lt=1.0)]
     slots: Annotated[list[Slot], Field(max_length=0)]
     checkpoint_prefix: str
+    # `drift_check.v2` (ADR-0015): models a labelled batch is scored against. All optional so v1 specs still validate.
+    current_model: ArtifactRef | None = None
+    rollback_model: ArtifactRef | None = None
+    rollback_model_version_id: UUID | None = None
+    bootstrap_b: Annotated[int, Field(ge=100, le=2_000)] | None = None
+    confidence: Annotated[float, Field(gt=0.0, lt=1.0)] | None = None
+    seed: Annotated[int, Field(ge=0, le=2**32)] | None = None

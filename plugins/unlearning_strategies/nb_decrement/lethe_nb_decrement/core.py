@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from lethe_unlearning_numpy.serialization import canonical_save
-from safetensors.numpy import load
+from lethe_unlearning_numpy.serialization import bounded_load as load
 
 KEYS = frozenset({"nb_count", "nb_sum", "nb_sumsq", "nb_smoothing", "classes"})
 MAX_PARAMETERS = 5200

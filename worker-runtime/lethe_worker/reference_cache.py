@@ -21,10 +21,14 @@ from lethe_worker.templates import Params
 DEFAULT_MAX_ENTRIES = 16  # models are <= ~20k float64 parameters (<= 160 KiB each): worst case a few MiB
 
 
-def _digest(template: str, rows_x: np.ndarray, rows_y: np.ndarray, params: Params) -> str:
+def _digest(
+    template: str, rows_x: np.ndarray, rows_y: np.ndarray, params: Params, identity: tuple[str, str] | None = None
+) -> str:
     h = hashlib.sha256()
     h.update(
-        repr((template, astuple(params), rows_x.shape, str(rows_x.dtype), rows_y.shape, str(rows_y.dtype))).encode()
+        repr(
+            (identity, template, astuple(params), rows_x.shape, str(rows_x.dtype), rows_y.shape, str(rows_y.dtype))
+        ).encode()
     )
     h.update(np.ascontiguousarray(rows_x).tobytes())
     h.update(np.ascontiguousarray(rows_y).tobytes())
@@ -56,8 +60,9 @@ class ReferenceCache:
         rows_y: np.ndarray,
         params: Params,
         trainer: Callable[[], bytes],
+        identity: tuple[str, str] | None = None,
     ) -> bytes:
-        key = _digest(template, rows_x, rows_y, params)
+        key = _digest(template, rows_x, rows_y, params, identity)
         with self._lock:
             cached = self._items.get(key)
             if cached is not None:

@@ -24,7 +24,7 @@ from lethe_worker.client import ApiError, Client, PlanDeniedError, StaleAttemptE
 from lethe_worker.config import WorkerConfig
 from lethe_worker.ctx import JobCtx
 from lethe_worker.datareader import Rows, parse_id_list
-from lethe_worker.drift import bounded, ks_drift, load_batch
+from lethe_worker.drift import bounded, ks_drift, labelled_comparison, load_batch_xy
 from lethe_worker.errors import LetheError
 from lethe_worker.evaluation import baseline, candidate_evaluation, evaluate, influence_precheck
 from lethe_worker.models import (
@@ -40,6 +40,7 @@ from lethe_worker.models import (
 from lethe_worker.parquet_data import validate as validate_parquet
 from lethe_worker.strategies import Strategy, StrategyKey
 from lethe_worker.templates import Params as TemplateParams
+from lethe_worker.templates import probabilities
 from lethe_worker.templates import train as train_template
 from lethe_worker.train import fit
 from lethe_worker.uri import validate_key
@@ -215,7 +216,7 @@ class Runner:
             if hb is None:
                 raise LetheError("unsupported", "evaluation jobs need a live lease", retryable=False)
             return self._execute_evaluate_v2(claim, hb)
-        if claim.type == "drift_check" and claim.job_spec_schema_version == "drift_check.v1":
+        if claim.type == "drift_check" and claim.job_spec_schema_version in ("drift_check.v1", "drift_check.v2"):
             if hb is None:
                 raise LetheError("unsupported", "drift jobs need a live lease", retryable=False)
             return self._execute_drift(claim, hb)
@@ -326,14 +327,33 @@ class Runner:
         ctx = self._ctx(claim, spec.checkpoint_prefix, {}, hb)
         ds = spec.dataset.model_dump(mode="json")
         reference = ctx.reader.read(ds, ds.get("exclusion"))  # DataReader: exclusion always applied
-        batch = load_batch(ctx.read_input(spec.batch.key, spec.batch.checksum, MAX_BATCH_BYTES, "drift"))
+        batch, labels = load_batch_xy(ctx.read_input(spec.batch.key, spec.batch.checksum, MAX_BATCH_BYTES, "drift"))
         res = ks_drift(bounded(reference.x), bounded(batch), alpha=spec.alpha)
-        return {
-            "attempt": claim.attempt,
-            "path_taken": "drift_check",
-            "metrics": {"drift_score": res.score, "drift_p_value": res.p_value},  # the server derives `triggered`
-            "artifacts": [],
-        }
+        metrics: dict[str, float] = {
+            "drift_score": res.score,
+            "drift_p_value": res.p_value,
+        }  # the server derives `triggered`
+        if labels is not None and spec.current_model is not None and spec.seed is not None:
+            current = probabilities(
+                ctx.read_input(spec.current_model.key, spec.current_model.checksum, MAX_MODEL_BYTES, "models"), batch
+            )
+            rollback = None
+            if spec.rollback_model is not None:
+                rollback_bytes = ctx.read_input(
+                    spec.rollback_model.key, spec.rollback_model.checksum, MAX_MODEL_BYTES, "models"
+                )
+                rollback = probabilities(rollback_bytes, batch)
+            metrics.update(
+                labelled_comparison(
+                    current,
+                    rollback,
+                    labels,
+                    seed=spec.seed,
+                    samples=spec.bootstrap_b or 1000,
+                    confidence=spec.confidence or 0.95,
+                )
+            )
+        return {"attempt": claim.attempt, "path_taken": "drift_check", "metrics": metrics, "artifacts": []}
 
     def _execute_evaluate(self, claim: Claim, hb: Heartbeat) -> dict[str, Any]:
         try:
@@ -423,6 +443,20 @@ class Runner:
                             spec.backdoor_probe.target_class,
                         )
                     base = ctx.read_input(spec.base_model.key, spec.base_model.checksum, MAX_MODEL_BYTES, "models")
+                    reference_rows = Rows(
+                        train.x[~forget_mask], train.y[~forget_mask], train.pos[~forget_mask], train.n_original
+                    )
+                    reference_params = None
+                    if spec.template is not None and spec.parameters is not None:
+                        p = spec.parameters
+                        reference_params = TemplateParams(
+                            epochs=p.epochs,
+                            batch_size=p.batch_size,
+                            learning_rate=p.learning_rate,
+                            l2=p.l2,
+                            seed=p.seed,
+                            hidden_units=p.hidden_units or 32,
+                        )
                     metrics.update(
                         influence_precheck(
                             base,
@@ -433,6 +467,12 @@ class Runner:
                             bootstrap_b=spec.profile.bootstrap_b,
                             confidence=spec.profile.confidence,
                             probe=probe,
+                            template=spec.template.name if spec.template is not None else None,
+                            parameters=reference_params,
+                            reference_rows=reference_rows,
+                            reference_identity=(str(spec.model_version_id), spec.id_list.checksum)
+                            if spec.model_version_id is not None
+                            else None,
                         )
                     )
                 return {
@@ -491,6 +531,9 @@ class Runner:
                     confidence=spec.profile.confidence,
                     probe=probe,
                     reference_seeds=spec.profile.reference_seeds,
+                    reference_identity=(str(spec.reference_base_model_version_id), spec.id_list.checksum)
+                    if spec.reference_base_model_version_id is not None
+                    else None,
                 )
                 return {
                     "attempt": claim.attempt,

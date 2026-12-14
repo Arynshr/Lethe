@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from safetensors.numpy import load
+from lethe_unlearning_numpy.serialization import bounded_load as load
 from lethe_unlearning_numpy.serialization import canonical_save
 
 
