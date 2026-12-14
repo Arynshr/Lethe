@@ -285,7 +285,7 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 				baselineID := s.NewID()
 				profile := s.Profile
 				if profile.ID == "" {
-					profile = defaultEvaluationProfile()
+					profile = queue.DefaultEvaluationProfile()
 				}
 				base := queue.ArtifactRef{Key: sl.Key, Checksum: a.Checksum}
 				seed := spec.Params.Seed
@@ -368,11 +368,6 @@ func (s *Service) Complete(ctx context.Context, w store.Worker, job uuid.UUID, i
 	}
 	s.Log.Info("job.completed", "worker_id", w.ID, "job_id", job, "attempt", in.Attempt)
 	return nil
-}
-
-func defaultEvaluationProfile() queue.EvaluationProfile {
-	return queue.EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000, Confidence: .95,
-		RetainSample: 5000, LossMargin: .02, MIAMargin: .02, ASRFloor: .1, RetainDropMax: .02}
 }
 
 func validationSummary(metrics map[string]float64) ([]byte, bool, int, int, error) {

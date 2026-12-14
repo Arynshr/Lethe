@@ -74,6 +74,27 @@ func EnsureSystemUser(ctx context.Context, q Q) error {
 	return err
 }
 
+// ListUsers returns the non-sensitive user projection, newest first (admin screen). The column list is explicit:
+// password_hash is never selected here (SEC-DB-07).
+func ListUsers(ctx context.Context, q Q, after *Cursor, limit int) ([]User, error) {
+	rows, err := q.Query(ctx, `SELECT id, email, role, enabled, created_at FROM users
+		WHERE ($1::timestamptz IS NULL OR (created_at, id) < ($1::timestamptz, $2::uuid))
+		ORDER BY created_at DESC, id DESC LIMIT $3`, after.T(), after.ID(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Email, &u.Role, &u.Enabled, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func mapNoRows(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound

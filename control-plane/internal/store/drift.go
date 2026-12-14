@@ -2,18 +2,86 @@ package store
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // SystemUserID is the non-authenticating system user that requests drift repairs (SEC-AUTH-10; see EnsureSystemUser).
 func SystemUserID() uuid.UUID { return uuid.NameSpaceOID }
 
+// DriftEventRow is one detector run plus the server-derived routing decision (ADR-0015). Accuracy and interval fields
+// are aggregate numbers only (SEC-DATA-10); they are nil when the batch was unlabelled.
+type DriftEventRow struct {
+	ID, ModelID             uuid.UUID
+	Detector                string
+	Score, Threshold        float64
+	Triggered               bool
+	Recommendation, Basis   string
+	Regression              bool
+	BatchN                  *int
+	CurrentAcc, RollbackAcc *float64
+	DeltaCILow, DeltaCIHigh *float64
+	BaselineAcc             *float64
+	BaselineDegraded        *bool
+}
+
 // InsertDriftEvent records one detector run. The threshold stored is the server-owned alpha the verdict used.
-func InsertDriftEvent(ctx context.Context, q Q, id, model uuid.UUID, detector string, score, threshold float64, triggered bool) error {
-	_, err := q.Exec(ctx, `INSERT INTO drift_events (id, model_id, detector, score, threshold, triggered) VALUES ($1,$2,$3,$4,$5,$6)`,
-		id, model, detector, score, threshold, triggered)
+func InsertDriftEvent(ctx context.Context, q Q, r DriftEventRow) error {
+	_, err := q.Exec(ctx, `INSERT INTO drift_events (id, model_id, detector, score, threshold, triggered, recommendation, evidence_basis,
+		regression, batch_n, current_accuracy, rollback_accuracy, delta_ci_low, delta_ci_high, baseline_accuracy, baseline_degraded)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		r.ID, r.ModelID, r.Detector, r.Score, r.Threshold, r.Triggered, r.Recommendation, r.Basis, r.Regression, r.BatchN,
+		r.CurrentAcc, r.RollbackAcc, r.DeltaCILow, r.DeltaCIHigh, r.BaselineAcc, r.BaselineDegraded)
 	return err
+}
+
+// DriftEventView is the allowlisted read projection: no batch contents, no storage keys, no job payloads.
+type DriftEventView struct {
+	ID, ModelID             uuid.UUID
+	Detector                string
+	Score, Threshold        float64
+	Triggered               bool
+	Recommendation, Basis   *string
+	Regression              *bool
+	BatchN                  *int
+	CurrentAcc, RollbackAcc *float64
+	DeltaCILow, DeltaCIHigh *float64
+	BaselineAcc             *float64
+	BaselineDegraded        *bool
+	DetectedAt              time.Time
+	RepairID                *uuid.UUID
+}
+
+// ListDriftEvents returns the newest events of a model the caller can see, scoped to the project in SQL (SEC-AUTHZ-05).
+func ListDriftEvents(ctx context.Context, q Q, project, model uuid.UUID, cur *Cursor, limit int) ([]DriftEventView, error) {
+	after := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	afterID := uuid.Max
+	if cur != nil {
+		after, afterID = cur.Ts, cur.Id
+	}
+	rows, err := q.Query(ctx, `SELECT e.id, e.model_id, e.detector, e.score, e.threshold, e.triggered, e.recommendation, e.evidence_basis,
+		e.regression, e.batch_n, e.current_accuracy, e.rollback_accuracy, e.delta_ci_low, e.delta_ci_high, e.baseline_accuracy, e.baseline_degraded, e.detected_at,
+		(SELECT r.id FROM repair_requests r WHERE r.drift_event_id=e.id LIMIT 1)
+		FROM drift_events e JOIN models m ON m.id=e.model_id
+		WHERE e.model_id=$1 AND m.project_id=$2 AND (e.detected_at, e.id) < ($3, $4)
+		ORDER BY e.detected_at DESC, e.id DESC LIMIT $5`, model, project, after, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DriftEventView{}
+	for rows.Next() {
+		var v DriftEventView
+		if err := rows.Scan(&v.ID, &v.ModelID, &v.Detector, &v.Score, &v.Threshold, &v.Triggered, &v.Recommendation, &v.Basis,
+			&v.Regression, &v.BatchN, &v.CurrentAcc, &v.RollbackAcc, &v.DeltaCILow, &v.DeltaCIHigh, &v.BaselineAcc, &v.BaselineDegraded, &v.DetectedAt, &v.RepairID); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 // OpenDriftRepair reports whether a live drift repair already exists for the model (one open repair per model).
@@ -65,4 +133,17 @@ func MetricCounts(ctx context.Context, q Q) ([]MetricCount, error) {
 		}
 	}
 	return out, nil
+}
+
+// BaselineTestAccuracy returns the frozen baseline accuracy on the test split of a model version, from its newest
+// succeeded baseline evaluation. ok is false when none exists (never an error: no baseline simply means no signal).
+func BaselineTestAccuracy(ctx context.Context, q Q, version uuid.UUID) (acc float64, ok bool, err error) {
+	err = q.QueryRow(ctx, `SELECT m.value FROM jobs j JOIN metrics m ON m.job_id=j.id
+		WHERE j.type='evaluate' AND j.status='succeeded' AND j.job_spec->>'model_version_id'=$1::text
+		  AND j.job_spec->>'evaluation_kind'='baseline' AND m.name='base.test.accuracy'
+		ORDER BY j.created_at DESC, j.id DESC LIMIT 1`, version).Scan(&acc)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return acc, err == nil, err
 }

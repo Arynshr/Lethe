@@ -114,10 +114,11 @@ func AttemptKeyExists(ctx context.Context, q Q, key string) (bool, error) {
 }
 
 // ListRepairs pages newest first.
-func ListRepairs(ctx context.Context, q Q, after *Cursor, limit int) ([]Repair, error) {
+func ListRepairs(ctx context.Context, q Q, after *Cursor, limit int, status string) ([]Repair, error) {
 	rows, err := q.Query(ctx, `SELECT `+repairCols+` FROM repair_requests
 		WHERE ($1::timestamptz IS NULL OR (created_at, id) < ($1::timestamptz, $2::uuid))
-		ORDER BY created_at DESC, id DESC LIMIT $3`, after.T(), after.ID(), limit)
+		AND ($3::text = '' OR status = $3)
+		ORDER BY created_at DESC, id DESC LIMIT $4`, after.T(), after.ID(), status, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -502,6 +503,20 @@ func InsertCandidateModelVersion(ctx context.Context, q Q, id, model, parent, tr
 		return ErrConflict
 	}
 	return err
+}
+
+// EstablishCandidateGuarantee records a measured guarantee on a candidate model version (ADR-0014). It is one-way
+// (approximate -> exact), candidate-only and conditional, so it can never downgrade, touch a promoted version or run
+// twice; any other state is a conflict and aborts the surrounding transaction.
+func EstablishCandidateGuarantee(ctx context.Context, q Q, id uuid.UUID) error {
+	tag, err := q.Exec(ctx, `UPDATE model_versions SET guarantee='exact' WHERE id=$1 AND status='candidate' AND guarantee='approximate'`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // SetModelVersionStatus is a conditional version-status change (never `current`; see PromoteModelVersion).

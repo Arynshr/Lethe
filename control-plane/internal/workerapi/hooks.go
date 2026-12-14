@@ -3,6 +3,7 @@ package workerapi
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/google/uuid"
 
@@ -61,12 +62,35 @@ type DriftHooks interface {
 	OnDriftChecked(ctx context.Context, q store.Q, c Completed) error
 }
 
-// validDriftMetrics requires both KS metrics, each a probability-scale value (SEC-WRK-05; NaN/Inf already rejected).
+// within is a positive range check, so NaN fails it (a negated `x < lo || x > hi` would let NaN through).
+func within(x, lo, hi float64) bool { return x >= lo && x <= hi }
+
+// validDriftMetrics accepts exactly three closed shapes (SEC-WRK-05; NaN/Inf are rejected here too, defence in
+// depth): the two KS metrics, or those plus a labelled batch size and current-model accuracy, or additionally the
+// rollback comparison with its interval. Anything else, including a partial group, is refused whole.
 func validDriftMetrics(m map[string]float64) bool {
-	if len(m) != 2 {
-		return false
-	}
 	s, ok1 := m["drift_score"]
 	p, ok2 := m["drift_p_value"]
-	return ok1 && ok2 && s >= 0 && s <= 1 && p >= 0 && p <= 1
+	if !ok1 || !ok2 || !within(s, 0, 1) || !within(p, 0, 1) {
+		return false
+	}
+	switch len(m) {
+	case 2:
+		return true
+	case 4, 8:
+		n, okN := m["batch.n"]
+		cur, okC := m["batch.current.accuracy"]
+		if !okN || !okC || !within(n, 0, 1_000_000) || n != math.Trunc(n) || !within(cur, 0, 1) {
+			return false
+		}
+		if len(m) == 4 {
+			return true
+		}
+		rb, ok1 := m["batch.rollback.accuracy"]
+		d, ok2 := m["batch.delta.accuracy"]
+		lo, ok3 := m["batch.delta.accuracy.ci_low"]
+		hi, ok4 := m["batch.delta.accuracy.ci_high"]
+		return ok1 && ok2 && ok3 && ok4 && within(rb, 0, 1) && within(d, -1, 1) && within(lo, -1, 1) && within(hi, -1, 1) && lo <= hi
+	}
+	return false
 }

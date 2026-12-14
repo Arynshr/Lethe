@@ -87,3 +87,35 @@ func RotateWorkerToken(ctx context.Context, q Q, id, tokenID uuid.UUID, hash []b
 	_, err := q.Exec(ctx, `INSERT INTO worker_tokens (id, worker_id, token_hash) VALUES ($1,$2,$3)`, tokenID, id, hash)
 	return err
 }
+
+// WorkerRow is the admin projection of a worker: identity, reported hints and lifecycle. Token hashes are never
+// selected (they live in worker_tokens and only the dedicated auth query reads them).
+type WorkerRow struct {
+	ID                  uuid.UUID
+	Name, Backend       string
+	CudaAvailable       bool
+	GPUCount            int
+	TotalVRAMMb         *int
+	LastSeenAt, Revoked *time.Time
+	CreatedAt           time.Time
+}
+
+// ListWorkers returns workers newest first.
+func ListWorkers(ctx context.Context, q Q, after *Cursor, limit int) ([]WorkerRow, error) {
+	rows, err := q.Query(ctx, `SELECT id, name, backend_type, cuda_available, gpu_count, total_vram_mb, last_seen_at, revoked_at, created_at
+		FROM workers WHERE ($1::timestamptz IS NULL OR (created_at, id) < ($1::timestamptz, $2::uuid))
+		ORDER BY created_at DESC, id DESC LIMIT $3`, after.T(), after.ID(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []WorkerRow
+	for rows.Next() {
+		var w WorkerRow
+		if err := rows.Scan(&w.ID, &w.Name, &w.Backend, &w.CudaAvailable, &w.GPUCount, &w.TotalVRAMMb, &w.LastSeenAt, &w.Revoked, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
