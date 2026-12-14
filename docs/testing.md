@@ -14,7 +14,7 @@
 | **Contract** | `contracts/` JSON Schemas + `tests/fixtures/` validated identically in Go and Python; version-bump check | None | `make test` | PR |
 | **Security** | Authz matrices, abuse suites, canary secret, forbidden-API/lint gates | Postgres | `make test-int` (+ static gates in `make lint`) | PR |
 | **Fault / resilience** | `kill -9` worker, DB restart, lease expiry, clock skew, upload abort, disk limits (dev) | Compose stack, real worker | `make test-e2e` (subset on PR, full nightly) | Phase exit |
-| **End-to-end** | `scripts/demo.sh` against the compose stack with a **real worker**; no mocked worker responses, no `subprocess` fakery | Full stack | `make demo` / `make test-e2e` | Phase exit |
+| **End-to-end** | Evidence, drift, and fault demos against PostgreSQL with a **real server and worker** | Full stack | `make demo` / `make test-e2e` | Phase exit |
 | **Fuzz / property** | URI validator, strict decoder, `DataReader`, policy with unknown enums | None | PR smoke (≈60 s), nightly long | PR / nightly |
 
 Proportion: many fast unit tests, a solid integration layer, few e2e tests that prove phase exit demos. Anything provable in unit/integration is not repeated in e2e.
@@ -116,7 +116,7 @@ Adversarial URI table must include: percent/double-encoded traversal, `.`/`..`/e
 
 ## 6. End-to-End Harness
 
-- `scripts/demo.sh` drives the **real** compose stack (Postgres, control plane, worker container) through the current phase's exit demo using the public API only. Assertions are on API responses, job states, checksums/metadata and audit entries — never on internal files or URIs.
+- `scripts/demo_evidence.sh`, `scripts/demo_drift.sh`, and `scripts/demo_fault.sh` drive a **real** PostgreSQL, control plane, and worker through public APIs. Assertions cover API responses, job states, evidence, and audit entries.
 - Setup path under test is the same as a developer's: `make setup && make dev && make demo` on a clean checkout with generated secrets (agents never read them, SEC-AGT-02).
 - Each scenario is independent, creates its own project/users, cleans up or runs on a fresh DB, and uses synthetic data.
 - Fault scenarios (`kill -9`, DB restart, network cut) are scripted and assert **recovery outcomes** (resumed, no duplicate artifacts, correct audit rows), not timings.

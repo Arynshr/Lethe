@@ -1,6 +1,10 @@
 package queue
 
-import "github.com/google/uuid"
+import (
+	"github.com/google/uuid"
+
+	"lethe/control-plane/internal/config"
+)
 
 // SpecVersionTrain is job_spec_schema_version for train jobs.
 const SpecVersionTrain = "train.v1"
@@ -19,6 +23,10 @@ const (
 
 // SpecVersionDriftCheck is job_spec_schema_version for drift_check jobs (Phase 3).
 const SpecVersionDriftCheck = "drift_check.v1"
+
+// SpecVersionDriftCheckV2 adds the labelled regression comparison (ADR-0015). Workers that only know v1 fail such a
+// job non-retryably as `unsupported`, so deploy workers before the control plane for this change.
+const SpecVersionDriftCheckV2 = "drift_check.v2"
 
 // ArtifactRef is an internal key + sha256 handed to a worker (never returned to users).
 type ArtifactRef struct {
@@ -124,18 +132,38 @@ type UnlearnSpec struct {
 
 // EvaluationProfile is frozen into an evaluation job at creation. Later config changes never reinterpret history.
 type EvaluationProfile struct {
-	ID            string  `json:"id"`
-	Version       string  `json:"version"`
-	MinForgetN    int     `json:"min_forget_n"`
-	BootstrapB    int     `json:"bootstrap_b"`
-	Confidence    float64 `json:"confidence"`
-	RetainSample  int     `json:"retain_sample"`
-	LossMargin    float64 `json:"loss_margin"`
-	MIAMargin     float64 `json:"mia_margin"`
-	ASRFloor      float64 `json:"asr_floor"`
-	RetainDropMax float64 `json:"retain_drop_max"`
+	ID               string  `json:"id"`
+	Version          string  `json:"version"`
+	MinForgetN       int     `json:"min_forget_n"`
+	BootstrapB       int     `json:"bootstrap_b"`
+	Confidence       float64 `json:"confidence"`
+	RetainSample     int     `json:"retain_sample"`
+	LossMargin       float64 `json:"loss_margin"`
+	DivergenceMargin float64 `json:"divergence_margin,omitempty"`
+	MIAMargin        float64 `json:"mia_margin"`
+	ASRFloor         float64 `json:"asr_floor"`
+	ASRGapMax        float64 `json:"asr_gap_max,omitempty"`
+	RetainDropMax    float64 `json:"retain_drop_max"`
 	// ReferenceSeeds > 1 runs that many reference retrains (ADR-0012). Omitted when 1 so older workers (strict schema) keep working.
 	ReferenceSeeds int `json:"reference_seeds,omitempty"`
+}
+
+// ProfileFromConfig converts the validated process profile to its wire form. ReferenceSeeds of 1 is omitted so older
+// workers with a strict schema keep working (ADR-0012).
+func ProfileFromConfig(c config.EvaluationProfile) EvaluationProfile {
+	seeds := c.ReferenceSeeds
+	if seeds <= 1 {
+		seeds = 0
+	}
+	return EvaluationProfile{ID: c.ID, Version: c.Version, MinForgetN: c.MinForgetN, BootstrapB: c.BootstrapB, Confidence: c.Confidence,
+		RetainSample: c.RetainSample, LossMargin: c.LossMargin, DivergenceMargin: c.DivergenceMargin,
+		MIAMargin: c.MIAMargin, ASRFloor: c.ASRFloor,
+		RetainDropMax: c.RetainDropMax, ASRGapMax: c.ASRGapMax, ReferenceSeeds: seeds}
+}
+
+// DefaultEvaluationProfile is the built-in profile, the only fallback when a service is built without one.
+func DefaultEvaluationProfile() EvaluationProfile {
+	return ProfileFromConfig(config.DefaultEvaluationProfile())
 }
 
 // BackdoorProbe is declarative bounded probe data; it never selects code.
@@ -148,25 +176,26 @@ type BackdoorProbe struct {
 // EvaluateSpecV2 covers dataset validation, baseline, influence pre-check and candidate comparison. Fields not
 // relevant to a kind stay absent; workers validate the exact per-kind shape before any read.
 type EvaluateSpecV2 struct {
-	Kind               string             `json:"kind"`
-	EvaluationKind     string             `json:"evaluation_kind"`
-	RepairID           *uuid.UUID         `json:"repair_id,omitempty"`
-	ModelID            *uuid.UUID         `json:"model_id,omitempty"`
-	ModelVersionID     *uuid.UUID         `json:"model_version_id,omitempty"`
-	DatasetVersionID   uuid.UUID          `json:"dataset_version_id"`
-	Dataset            DatasetRef         `json:"dataset"`
-	BaseModel          *ArtifactRef       `json:"base_model,omitempty"`
-	CandidateModel     *ArtifactRef       `json:"candidate_model,omitempty"`
-	CandidateExclusion *ArtifactRef       `json:"candidate_exclusion,omitempty"`
-	IDList             *ArtifactRef       `json:"id_list,omitempty"`
-	Profile            *EvaluationProfile `json:"profile,omitempty"`
-	BackdoorProbe      *BackdoorProbe     `json:"backdoor_probe,omitempty"`
-	Template           *TemplateRef       `json:"template,omitempty"`
-	TrainingMode       string             `json:"training_mode,omitempty"`
-	Parameters         *TemplateParams    `json:"parameters,omitempty"`
-	Seed               int                `json:"seed"`
-	Slots              []Slot             `json:"slots"`
-	CheckpointPrefix   string             `json:"checkpoint_prefix"`
+	Kind                        string             `json:"kind"`
+	EvaluationKind              string             `json:"evaluation_kind"`
+	RepairID                    *uuid.UUID         `json:"repair_id,omitempty"`
+	ModelID                     *uuid.UUID         `json:"model_id,omitempty"`
+	ModelVersionID              *uuid.UUID         `json:"model_version_id,omitempty"`
+	ReferenceBaseModelVersionID *uuid.UUID         `json:"reference_base_model_version_id,omitempty"`
+	DatasetVersionID            uuid.UUID          `json:"dataset_version_id"`
+	Dataset                     DatasetRef         `json:"dataset"`
+	BaseModel                   *ArtifactRef       `json:"base_model,omitempty"`
+	CandidateModel              *ArtifactRef       `json:"candidate_model,omitempty"`
+	CandidateExclusion          *ArtifactRef       `json:"candidate_exclusion,omitempty"`
+	IDList                      *ArtifactRef       `json:"id_list,omitempty"`
+	Profile                     *EvaluationProfile `json:"profile,omitempty"`
+	BackdoorProbe               *BackdoorProbe     `json:"backdoor_probe,omitempty"`
+	Template                    *TemplateRef       `json:"template,omitempty"`
+	TrainingMode                string             `json:"training_mode,omitempty"`
+	Parameters                  *TemplateParams    `json:"parameters,omitempty"`
+	Seed                        int                `json:"seed"`
+	Slots                       []Slot             `json:"slots"`
+	CheckpointPrefix            string             `json:"checkpoint_prefix"`
 }
 
 // EvaluateSpec is the `evaluate.v1` job_spec (platform-owned evaluation; produces metrics, no artifacts).
@@ -203,4 +232,11 @@ type DriftSpec struct {
 	Alpha              float64     `json:"alpha"`
 	Slots              []Slot      `json:"slots"`
 	CheckpointPrefix   string      `json:"checkpoint_prefix"`
+	// v2 fields (omitted for v1): the models a labelled batch is scored against. Built only from DB rows.
+	CurrentModel           *ArtifactRef `json:"current_model,omitempty"`
+	RollbackModel          *ArtifactRef `json:"rollback_model,omitempty"`
+	RollbackModelVersionID *uuid.UUID   `json:"rollback_model_version_id,omitempty"`
+	BootstrapB             int          `json:"bootstrap_b,omitempty"`
+	Confidence             float64      `json:"confidence,omitempty"`
+	Seed                   int64        `json:"seed,omitempty"`
 }

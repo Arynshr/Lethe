@@ -177,7 +177,7 @@ func (s *Service) EligibleStrategies(ctx context.Context, version uuid.UUID, req
 			item.Eligible, item.Reason = false, "template_incompatible"
 		case !contains(manifest.CompatibleModes, mode):
 			item.Eligible, item.Reason = false, "training_mode_incompatible"
-		case required == policy.RequireExact && !strategy.Exact:
+		case required == policy.RequireExact && !policy.StaticExact(strategy.Name, strategy.Exact):
 			item.Eligible, item.Reason = false, "guarantee_unmet"
 		}
 		out = append(out, item)
@@ -488,9 +488,13 @@ func (s *Service) CreateExperiment(ctx context.Context, a Actor, in ExperimentIn
 				in.TemplateVersion != *model.TemplateVersion || in.TrainingMode != *model.TrainingMode {
 				return ErrValidation
 			}
-			if in.Epochs < 1 || in.Epochs > 50 || in.BatchSize < 1 || in.BatchSize > 512 || in.LearningRate < .000001 ||
-				in.LearningRate > 1 || in.L2 < 0 || in.L2 > 1 || (*model.TemplateName == "mlp_small" && (in.HiddenUnits < 1 || in.HiddenUnits > 64)) {
-				return ErrValidation
+			catalogue, cerr := contracts.LoadTemplates()
+			tmpl, found := catalogue.FindTemplate(*model.TemplateName, *model.TemplateVersion)
+			if cerr != nil || !found {
+				return ErrValidation // fail closed: a model whose template is not installed cannot be trained
+			}
+			if err := pinTemplateParams(tmpl, &in); err != nil {
+				return err
 			}
 			if *model.TrainingMode == "standard" && strat != nil || *model.TrainingMode == "sisa" && strat == nil {
 				return ErrValidation

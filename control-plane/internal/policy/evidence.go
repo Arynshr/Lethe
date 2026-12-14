@@ -7,13 +7,14 @@ import (
 
 // Evidence profile values are frozen into every evaluation job spec. Callers load them from configuration.
 type EvidenceProfile struct {
-	MinForgetN    int
-	LossMargin    float64
-	MIAMargin     float64
-	ASRFloor      float64
-	RetainDropMax float64
-	BootstrapB    int
-	Confidence    float64
+	MinForgetN       int
+	LossMargin       float64
+	DivergenceMargin float64
+	MIAMargin        float64
+	ASRFloor         float64
+	RetainDropMax    float64
+	BootstrapB       int
+	Confidence       float64
 }
 
 // Interval is one aggregate point estimate and confidence interval. Per-sample values never reach this package.
@@ -62,7 +63,8 @@ type PrecheckDecision struct {
 
 // DecidePrecheck fails closed on an unknown category, invalid profile, missing metric or invalid interval.
 func DecidePrecheck(in PrecheckInput, p EvidenceProfile) (PrecheckDecision, error) {
-	if in.InTrain < 0 || p.MinForgetN < 1 || p.LossMargin < 0 || p.MIAMargin < 0 || p.ASRFloor < 0 || p.ASRFloor > 1 {
+	if in.InTrain < 0 || p.MinForgetN < 1 || p.LossMargin < 0 || p.DivergenceMargin < 0 ||
+		p.MIAMargin < 0 || p.ASRFloor < 0 || p.ASRFloor > 1 {
 		return PrecheckDecision{}, ErrEvidenceIndeterminate
 	}
 	policyCategory := in.Category == JustificationDataSubject || in.Category == JustificationLicence
@@ -74,38 +76,24 @@ func DecidePrecheck(in PrecheckInput, p EvidenceProfile) (PrecheckDecision, erro
 	if in.InTrain == 0 {
 		outcome = OutcomeNoDetectable
 	} else {
-		checks := []struct {
-			Name      string
-			Threshold float64
-		}{
-			{"influence.loss_gap", p.LossMargin},
-			{"influence.mia_advantage", p.MIAMargin},
+		// A backdoor claim needs paired attribution on triggered rows. Base ASR alone can be high even when
+		// the poison never caused it. For other statistical requests, paired prediction change is primary.
+		margin := p.DivergenceMargin
+		if margin == 0 {
+			margin = p.LossMargin
+		} // historical profiles had one shared margin
+		name := "influence.holdout.prediction_divergence"
+		if in.Category == JustificationBackdoor {
+			name, margin = "influence.probe.asr_delta", 0
 		}
-		if in.Probe {
-			checks = append(checks, struct {
-				Name      string
-				Threshold float64
-			}{"base.probe.asr", p.ASRFloor})
-		}
-		allBelow, detected, available := true, false, true
-		for _, check := range checks {
-			v, ok := in.Metrics[check.Name]
-			if !ok || !v.valid() || v.N < p.MinForgetN {
-				available = false
-				continue
+		v, ok := in.Metrics[name]
+		if ok && v.valid() && v.N >= p.MinForgetN {
+			if v.Low > margin {
+				outcome = OutcomeInfluenceDetected
+			} else if in.Category != JustificationBackdoor && v.High <= margin &&
+				(v.High-v.Low)/2 <= margin {
+				outcome = OutcomeNoDetectable
 			}
-			if v.Low > check.Threshold {
-				detected = true
-			}
-			if v.High > check.Threshold {
-				allBelow = false
-			}
-		}
-		switch {
-		case detected:
-			outcome = OutcomeInfluenceDetected
-		case available && allBelow:
-			outcome = OutcomeNoDetectable
 		}
 	}
 	decision := PrecheckDecision{Outcome: outcome, Proceed: true, LowEvidence: outcome == OutcomeInconclusive}
@@ -144,4 +132,13 @@ func LowerAtMost(v *Interval, threshold float64, minN int) string {
 		return RuleFail
 	}
 	return RuleWarning
+}
+
+// ASRRule judges the paired candidate-reference gap only when the planted or suspected probe effect
+// was first attributed to the forget set by a positive paired base-reference interval.
+func ASRRule(attribution, gap *Interval, minN int, tolerance float64) string {
+	if attribution == nil || !attribution.valid() || attribution.N < minN || attribution.Low <= 0 {
+		return RuleUnavailable
+	}
+	return LowerAtMost(gap, tolerance, minN)
 }

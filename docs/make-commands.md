@@ -230,11 +230,11 @@ Releases state left by interrupted local demos.
 - Scope: tracked demo processes, scoped `.data/demo-runtime/` artifacts, and narrowly selected persistent demo state; it is not a dependency-cache cleaner.
 - Responsibility: demo maintainers and developers recovering an interrupted demo.
 
-`make demo`, `make demo-fault`, and `make demo-phase2` invoke this cleanup automatically.
+`make demo`, `make demo-drift`, and `make demo-fault` invoke this cleanup automatically.
 
 ### `make demo`
 
-Runs the normal public-API flow with a real control-plane process and worker: project, dataset, training, admission rejection, SISA training, token rotation, revocation, and audit verification.
+Runs the evidence-first public-API flow with a real control-plane process and worker: training, forget repair, evaluation, approval, promotion, and audit verification. This is an alias for `make demo-evidence`.
 
 - Requires `make dev`, `.env`, Go, `uv`, Curl, OpenSSL, and the worker dependencies.
 - Runs `demo-clean` first, then applies migrations and bootstraps an admin if needed.
@@ -242,7 +242,7 @@ Runs the normal public-API flow with a real control-plane process and worker: pr
 - Scope: full local runtime and persistent demo state.
 - Responsibility: feature owners validating the phase exit path.
 
-The intentional second submission returns `429` because the dev admission limit is one. A `429` on the first submission means a queued or running job already consumes admission capacity; use `make demo-clean` rather than deleting caches.
+If an unexpected `429` occurs, a queued or running job may already consume admission capacity; use `make demo-clean` to release abandoned demo work.
 
 ### `make demo-fault`
 
@@ -254,18 +254,18 @@ Runs the Phase 1 recovery scenario: kill one worker, reclaim its stale lease, re
 - Scope: full local runtime, process termination, and persistent dev database state.
 - Responsibility: scheduler, fencing, checkpoint, and worker-recovery changes.
 
-### `make demo-phase2`
+### `make demo-drift`
 
-Runs the Phase 2 public-API exit path: ID-bearing SISA training, promotion by a separate principal, exact forget, platform evaluation, self-approval rejection, approval by a different admin, and atomic candidate promotion.
+Runs labelled and unlabelled drift checks through the public API, verifies evidence-based recommendations and human-approved rollback, and checks that drift never creates a forget request.
 
-- Requires the same runtime dependencies as `make demo` and a current Phase 2 schema.
+- Requires the same runtime dependencies as `make demo` and the current schema.
 - Runs the scoped demo cleanup before starting.
 - Scope: full local runtime and persistent model/job state.
-- Responsibility: Phase 2 owners and maintainers changing repair policy, evaluation, approval, or promotion.
+- Responsibility: maintainers changing drift routing, rollback policy, evaluation, approval, or promotion.
 
 ### `make test-e2e`
 
-Runs `demo`, `demo-fault`, and `demo-phase2`.
+Runs `demo-evidence`, `demo-drift`, and `demo-fault`.
 
 - Scope: all local end-to-end scenarios and their persistent dev records.
 - Responsibility: phase owners before an exit review and maintainers changing cross-service behavior.

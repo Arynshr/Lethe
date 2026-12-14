@@ -83,11 +83,6 @@ type CreateResult struct {
 // maxResubmits bounds the chain of ended repairs a dedup key may be re-derived through.
 const maxResubmits = 8
 
-func defaultProfile() queue.EvaluationProfile {
-	return queue.EvaluationProfile{ID: "default", Version: "1", MinForgetN: 10, BootstrapB: 1000, Confidence: .95,
-		RetainSample: 5000, LossMargin: .02, MIAMargin: .02, ASRFloor: .1, RetainDropMax: .02}
-}
-
 type resolved struct {
 	Base store.ModelVersionFull
 	DS   store.DatasetVersionFull
@@ -174,7 +169,7 @@ func (s *Service) replay(ctx context.Context, q store.Q, a registry.Actor, key s
 func candidates(in []store.StrategyInfo) []policy.Candidate {
 	out := make([]policy.Candidate, 0, len(in))
 	for _, si := range in {
-		out = append(out, policy.Candidate{ID: si.ID, Name: si.Name, Version: si.Version, Exact: si.Exact})
+		out = append(out, policy.Candidate{ID: si.ID, Name: si.Name, Version: si.Version, Exact: policy.StaticExact(si.Name, si.Exact)})
 	}
 	return out
 }
@@ -254,7 +249,7 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		}
 		profile := s.Profile
 		if profile.ID == "" {
-			profile = defaultProfile()
+			profile = queue.DefaultEvaluationProfile()
 		}
 		baseModel := queue.ArtifactRef{Key: *r.Base.Key, Checksum: *r.Base.Checksum}
 		idList := queue.ArtifactRef{Key: idKey, Checksum: idsHash}
@@ -262,9 +257,22 @@ func (s *Service) CreateForget(ctx context.Context, a registry.Actor, in ForgetI
 		if in.BackdoorProbe != nil {
 			probe = &queue.BackdoorProbe{FeatureIndices: in.BackdoorProbe.FeatureIndices, Values: in.BackdoorProbe.Values, TargetClass: in.BackdoorProbe.TargetClass}
 		}
+		var template *queue.TemplateRef
+		var parameters *queue.TemplateParams
+		trainingMode := ""
+		model, modelErr := store.GetModel(ctx, q, in.ModelID)
+		origin, originErr := store.OriginatingTrainSpec(ctx, q, r.Base.ID)
+		if modelErr == nil && originErr == nil && model.TemplateName != nil && model.TemplateVersion != nil && model.TrainingMode != nil {
+			var train queue.TrainSpecV2
+			if json.Unmarshal(origin, &train) == nil && train.Template.Name == *model.TemplateName {
+				template = &queue.TemplateRef{Name: *model.TemplateName, Version: *model.TemplateVersion}
+				parameters, trainingMode = &train.Parameters, *model.TrainingMode
+			}
+		}
 		spec := queue.EvaluateSpecV2{Kind: "evaluate", EvaluationKind: "influence_precheck", RepairID: &repairID,
 			ModelID: &in.ModelID, ModelVersionID: &r.Base.ID, DatasetVersionID: r.DS.ID, Dataset: dataset,
 			BaseModel: &baseModel, IDList: &idList, Profile: &profile, BackdoorProbe: probe, Seed: 0,
+			Template: template, TrainingMode: trainingMode, Parameters: parameters,
 			Slots: []queue.Slot{}, CheckpointPrefix: "checkpoints/" + jobID.String()}
 		raw, err := json.Marshal(spec)
 		if err != nil {
