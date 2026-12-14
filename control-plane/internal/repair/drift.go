@@ -2,9 +2,12 @@ package repair
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -64,13 +67,19 @@ func (s *Service) SubmitDrift(ctx context.Context, a registry.Actor, in DriftInp
 		if r.DS.ExclusionKey != nil && r.DS.ExclusionHash != nil {
 			spec.Dataset.Exclusion = &queue.ArtifactRef{Key: *r.DS.ExclusionKey, Checksum: *r.DS.ExclusionHash}
 		}
+		specVersion := queue.SpecVersionDriftCheck
+		if ok, err := s.addDriftModels(ctx, q, &spec, r, hash); err != nil {
+			return err
+		} else if ok {
+			specVersion = queue.SpecVersionDriftCheckV2
+		}
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return err
 		}
 		dedup := sum("drift", in.ModelID.String(), r.Base.ID.String(), hash, strconv.FormatFloat(in.Alpha, 'g', -1, 64), a.ID.String())
 		jid, existing, err := s.Sched.Submit(ctx, q, scheduler.JobRequest{ID: jobID, CreatedBy: a.ID, DedupKey: dedup, Type: "drift_check",
-			Backend: "local", Hardware: "cpu", Spec: raw, SpecVersion: queue.SpecVersionDriftCheck})
+			Backend: "local", Hardware: "cpu", Spec: raw, SpecVersion: specVersion})
 		if err != nil {
 			return err
 		}
@@ -95,9 +104,72 @@ func (s *Service) SubmitDrift(ctx context.Context, a registry.Actor, in DriftInp
 	return res, nil
 }
 
-// OnDriftChecked runs inside the completion transaction: it records the event and, when the server-derived verdict is
-// "drifted", creates one system-requested repair (never approved by the system user). The worker's numbers are inputs;
-// `triggered` is computed here from the spec's alpha, so a worker cannot force or suppress a repair.
+// addDriftModels adds the models a labelled batch is scored against (spec v2). Every value comes from DB rows
+// (SEC-WRK-08). A model without an installed template stays on the v1 spec: there is nothing to score it with.
+func (s *Service) addDriftModels(ctx context.Context, q store.Q, spec *queue.DriftSpec, r resolved, batchHash string) (bool, error) {
+	model, err := store.GetModel(ctx, q, spec.ModelID)
+	if err != nil {
+		return false, err
+	}
+	if model.TemplateName == nil || model.TemplateVersion == nil || r.Base.Key == nil || r.Base.Checksum == nil {
+		return false, nil
+	}
+	spec.CurrentModel = &queue.ArtifactRef{Key: *r.Base.Key, Checksum: *r.Base.Checksum}
+	profile := s.Profile
+	if profile.ID == "" {
+		profile = queue.DefaultEvaluationProfile()
+	}
+	spec.BootstrapB, spec.Confidence = profile.BootstrapB, profile.Confidence
+	spec.Seed = int64(binary.BigEndian.Uint32(hashPrefix(batchHash))) // deterministic per batch, never from the client
+	headSeq, err := store.HeadForgetSeq(ctx, q, r.DS.DatasetID)
+	if err != nil || headSeq == nil {
+		return true, err // no safe target can be named without a forget sequence: score the current model only
+	}
+	target, err := store.SafeRollbackTarget(ctx, q, spec.ModelID, *headSeq)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	tv, err := store.GetModelVersionFull(ctx, q, target)
+	if err != nil {
+		return false, err
+	}
+	if tv.Key != nil && tv.Checksum != nil {
+		spec.RollbackModel = &queue.ArtifactRef{Key: *tv.Key, Checksum: *tv.Checksum}
+		spec.RollbackModelVersionID = &target
+	}
+	return true, nil
+}
+
+func hashPrefix(hexSum string) []byte {
+	b, err := hex.DecodeString(hexSum)
+	if err != nil || len(b) < 4 {
+		return []byte{0, 0, 0, 7}
+	}
+	return b[:4]
+}
+
+// driftEval reads the optional labelled comparison out of the worker's aggregate metrics (nil: unlabelled batch).
+func driftEval(m map[string]float64) *policy.DriftEval {
+	n, ok := m["batch.n"]
+	if !ok || n < 0 || n != math.Trunc(n) {
+		return nil
+	}
+	e := &policy.DriftEval{N: int(n), CurrentAcc: m["batch.current.accuracy"]}
+	if rb, ok := m["batch.rollback.accuracy"]; ok {
+		e.HasRollback, e.RollbackAcc = true, rb
+		e.Delta, e.DeltaLow, e.DeltaHigh = m["batch.delta.accuracy"], m["batch.delta.accuracy.ci_low"], m["batch.delta.accuracy.ci_high"]
+	}
+	return e
+}
+
+// OnDriftChecked runs inside the completion transaction: it records the event with the server-derived routing decision
+// and, only when that decision is a fresh, safe, evidenced rollback, creates one system-requested repair (never
+// approved by the system user). The worker's numbers are inputs; `triggered`, the regression flag and the
+// recommendation are computed here, so a worker cannot force or suppress a repair (ADR-0015). Nothing in this path can
+// create a forget request: it only has the rollback constructor below.
 func (s *Service) OnDriftChecked(ctx context.Context, q store.Q, c workerapi.Completed) error {
 	var spec queue.DriftSpec
 	if err := json.Unmarshal(c.Spec, &spec); err != nil {
@@ -105,64 +177,96 @@ func (s *Service) OnDriftChecked(ctx context.Context, q store.Q, c workerapi.Com
 	}
 	score, p := c.Metrics["drift_score"], c.Metrics["drift_p_value"]
 	triggered := p < spec.Alpha
-	evID := s.NewID()
-	if err := store.InsertDriftEvent(ctx, q, evID, spec.ModelID, "ks", score, spec.Alpha, triggered); err != nil {
+	eval := driftEval(c.Metrics)
+	facts, err := s.driftFacts(ctx, q, spec, eval)
+	if err != nil {
+		return err
+	}
+	dec := policy.DecideDrift(policy.DriftInput{KSTriggered: triggered, Eval: eval, TargetExists: facts.exists,
+		TargetFresh: facts.fresh, OpenRepair: facts.open, BaselineAcc: facts.baseline})
+	row := store.DriftEventRow{ID: s.NewID(), ModelID: spec.ModelID, Detector: "ks", Score: score, Threshold: spec.Alpha, Triggered: triggered,
+		Recommendation: dec.Recommendation, Basis: dec.Basis, Regression: dec.Regression}
+	if eval != nil && dec.Basis == policy.BasisLabelled {
+		n, cur := eval.N, eval.CurrentAcc
+		row.BatchN, row.CurrentAcc = &n, &cur
+		if eval.HasRollback {
+			rb, lo, hi := eval.RollbackAcc, eval.DeltaLow, eval.DeltaHigh
+			row.RollbackAcc, row.DeltaCILow, row.DeltaCIHigh = &rb, &lo, &hi
+		}
+	}
+	if eval != nil && dec.Basis == policy.BasisLabelled && facts.baseline != nil {
+		bl, degraded := *facts.baseline, dec.Degraded
+		row.BaselineAcc, row.BaselineDegraded = &bl, &degraded
+	}
+	if err := store.InsertDriftEvent(ctx, q, row); err != nil {
 		return err
 	}
 	created := false
-	if triggered {
-		var err error
-		if created, err = s.systemDriftRepair(ctx, q, spec, evID); err != nil {
+	if dec.CreateRepair {
+		if created, err = s.proposeDriftRollback(ctx, q, spec, row.ID, facts); err != nil {
 			return err
 		}
 	}
 	model := spec.ModelID
 	return audit.Write(ctx, q, audit.Entry{Action: audit.DriftDetected, ResourceType: "model", ResourceID: &model,
-		Meta: map[string]any{"triggered": triggered, "repair": created}})
+		Meta: map[string]any{"triggered": triggered, "repair": created, "recommendation": dec.Recommendation, "basis": dec.Basis, "degraded": dec.Degraded}})
 }
 
-// systemDriftRepair creates the repair only on fresh evidence (the base version has not moved), with a safe rollback
-// target (SEC-DATA-06) and no other live drift repair for the model. Otherwise the event stands alone: no repair.
-func (s *Service) systemDriftRepair(ctx context.Context, q store.Q, spec queue.DriftSpec, evID uuid.UUID) (bool, error) {
+type driftFacts struct {
+	exists, fresh, open bool
+	baseline            *float64 // frozen baseline test accuracy of the current version (nil: none recorded)
+	target              uuid.UUID
+	dataset             store.DatasetVersionFull
+}
+
+// driftFacts loads the database facts the pure decision needs. Any doubt (moved base, unknown forget sequence, no
+// safe prior version, a target that changed since the job was built) yields exists/fresh=false, i.e. review.
+func (s *Service) driftFacts(ctx context.Context, q store.Q, spec queue.DriftSpec, eval *policy.DriftEval) (driftFacts, error) {
+	var f driftFacts
 	mb, err := store.LockModelBase(ctx, q, spec.ModelID, spec.ProjectID)
 	if err != nil {
-		return false, err
+		return f, err
 	}
-	if mb.CurrentVersionID == nil || *mb.CurrentVersionID != spec.BaseModelVersionID {
-		return false, nil // stale evidence: the base moved since the batch was checked
+	baseFresh := mb.CurrentVersionID != nil && *mb.CurrentVersionID == spec.BaseModelVersionID
+	if f.dataset, err = store.GetDatasetVersionFull(ctx, q, spec.DatasetVersionID); err != nil {
+		return f, err
 	}
-	ds, err := store.GetDatasetVersionFull(ctx, q, spec.DatasetVersionID)
-	if err != nil {
-		return false, err
+	if f.open, err = store.OpenDriftRepair(ctx, q, spec.ModelID); err != nil {
+		return f, err
 	}
-	headSeq, err := store.HeadForgetSeq(ctx, q, ds.DatasetID)
-	if err != nil {
-		return false, err
+	if acc, ok, err := store.BaselineTestAccuracy(ctx, q, spec.BaseModelVersionID); err != nil {
+		return f, err
+	} else if ok && !math.IsNaN(acc) && !math.IsInf(acc, 0) && acc >= 0 && acc <= 1 {
+		f.baseline = &acc
 	}
-	if headSeq == nil {
-		return false, nil // fail closed: unknown forget sequence
+	headSeq, err := store.HeadForgetSeq(ctx, q, f.dataset.DatasetID)
+	if err != nil || headSeq == nil {
+		return f, err // unknown forget sequence: fail closed
 	}
-	open, err := store.OpenDriftRepair(ctx, q, spec.ModelID)
-	if err != nil || open {
-		return false, err
-	}
-	target, err := store.SafeRollbackTarget(ctx, q, spec.ModelID, *headSeq)
+	f.target, err = store.SafeRollbackTarget(ctx, q, spec.ModelID, *headSeq)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil // no safe prior version: the event is recorded, no repair is proposed
+		return f, nil
 	}
 	if err != nil {
-		return false, err
+		return f, err
 	}
+	f.exists = true
+	// A labelled comparison is only evidence about the exact target the worker scored.
+	f.fresh = baseFresh && (eval == nil || (spec.RollbackModelVersionID != nil && *spec.RollbackModelVersionID == f.target))
+	return f, nil
+}
+
+// proposeDriftRollback is the only repair constructor reachable from drift routing, and it builds a `drift` repair.
+func (s *Service) proposeDriftRollback(ctx context.Context, q store.Q, spec queue.DriftSpec, evID uuid.UUID, f driftFacts) (bool, error) {
 	id := s.NewID()
+	ds := f.dataset.ID
+	target := f.target
 	rep := store.Repair{ID: id, Type: "drift", Status: policy.StPendingApproval, RequiredGuarantee: policy.RequireAny,
 		ProjectID: spec.ProjectID, TargetModelID: spec.ModelID, BaseModelVersionID: spec.BaseModelVersionID,
-		RequestedBy: store.SystemUserID(), BaseDatasetVersionID: &ds.ID, RollbackTo: &target, DriftEventID: &evID}
+		RequestedBy: store.SystemUserID(), BaseDatasetVersionID: &ds, RollbackTo: &target, DriftEventID: &evID}
 	if err := store.InsertRepair(ctx, q, rep); err != nil {
 		return false, err
 	}
-	if err := audit.Write(ctx, q, audit.Entry{Action: audit.RepairCreate, ResourceType: "repair", ResourceID: &id,
-		Meta: map[string]any{"type": "drift", "required_guarantee": policy.RequireAny}}); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, audit.Write(ctx, q, audit.Entry{Action: audit.RepairCreate, ResourceType: "repair", ResourceID: &id,
+		Meta: map[string]any{"type": "drift", "required_guarantee": policy.RequireAny}})
 }

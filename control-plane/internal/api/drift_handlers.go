@@ -53,3 +53,43 @@ func (a *app) uploadDriftBatch(c *fiber.Ctx) error {
 	}
 	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{"job_id": res.ID, "status": res.Status})
 }
+
+// listDriftEvents returns the newest drift events of one model with the server-derived routing decision. Query:
+// project_id and model_id (required UUIDs), limit (<= 200), cursor. The DTO is an allowlist of aggregate numbers: no
+// batch contents, storage keys or job payloads (SEC-API-06).
+func (a *app) listDriftEvents(c *fiber.Ctx) error {
+	project, err := uuid.Parse(c.Query("project_id"))
+	if err != nil {
+		return errBadRequest
+	}
+	model, err := uuid.Parse(c.Query("model_id"))
+	if err != nil {
+		return errBadRequest
+	}
+	cur, limit, err := pageParams(c)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := rctx(c, 15*time.Second)
+	defer cancel()
+	var evs []store.DriftEventView
+	if err := a.DB.Tx(ctx, func(q store.Q) (e error) { evs, e = store.ListDriftEvents(ctx, q, project, model, cur, limit); return }); err != nil {
+		return err
+	}
+	items, next := []fiber.Map{}, ""
+	for _, e := range evs {
+		item := fiber.Map{"id": e.ID, "model_id": e.ModelID, "detector": e.Detector, "score": e.Score, "threshold": e.Threshold,
+			"triggered": e.Triggered, "recommendation": e.Recommendation, "evidence_basis": e.Basis, "regression": e.Regression,
+			"batch_n": e.BatchN, "current_accuracy": e.CurrentAcc, "rollback_accuracy": e.RollbackAcc, "baseline_accuracy": e.BaselineAcc, "baseline_degraded": e.BaselineDegraded, "detected_at": ts(e.DetectedAt),
+			"repair_id": e.RepairID}
+		if e.DeltaCILow != nil && e.DeltaCIHigh != nil {
+			item["delta_accuracy_ci"] = fiber.Map{"low": *e.DeltaCILow, "high": *e.DeltaCIHigh}
+		}
+		items = append(items, item)
+		next = store.Cursor{Ts: e.DetectedAt, Id: e.ID}.Encode()
+	}
+	if len(evs) < limit {
+		next = ""
+	}
+	return c.JSON(fiber.Map{"items": items, "next_cursor": next})
+}
