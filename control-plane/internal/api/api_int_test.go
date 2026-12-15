@@ -27,6 +27,7 @@ import (
 	"lethe/control-plane/internal/config"
 	"lethe/control-plane/internal/queue"
 	"lethe/control-plane/internal/registry"
+	"lethe/control-plane/internal/repair"
 	"lethe/control-plane/internal/scheduler"
 	"lethe/control-plane/internal/store"
 	"lethe/control-plane/internal/testkit"
@@ -73,8 +74,9 @@ func newEnv(t *testing.T, admission int) *env {
 	agg := audit.NewAggregator(time.Minute, time.Now)
 	cfg := config.Config{MaxUploadBytes: 1 << 20, AdmissionLimit: admission}
 	d := api.Deps{Cfg: cfg, DB: db, Log: log, Contracts: enums, Now: time.Now, Agg: agg,
-		Auth: &auth.Service{Tokens: tok, Hasher: h, Throttle: auth.NewThrottle(time.Now), DB: db},
-		Reg:  &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1},
+		Auth:   &auth.Service{Tokens: tok, Hasher: h, Throttle: auth.NewThrottle(time.Now), DB: db},
+		Reg:    &registry.Service{DB: db, FS: fs, Sched: sched, Hasher: h, MaxUpload: cfg.MaxUploadBytes, MinUpRate: 1},
+		Repair: &repair.Service{DB: db, FS: fs, Sched: sched, NewID: uuid.New},
 		Worker: &workerapi.Service{DB: db, Sched: sched, Agg: agg, Log: log, Poll: time.Millisecond, MaxWait: time.Second,
 			Sleep: func(context.Context, time.Duration) {}, NewID: uuid.New}}
 	app, routes, err := api.New(d)
