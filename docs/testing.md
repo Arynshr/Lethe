@@ -13,7 +13,7 @@
 | **Integration** | One component + real Postgres: handlers via Fiber `app.Test`, store/transition fn, scheduler, claim/fencing, grants, migrations | Postgres (compose) | `make test-int` | PR |
 | **Contract** | `contracts/` JSON Schemas + `tests/fixtures/` validated identically in Go and Python; version-bump check | None | `make test` | PR |
 | **Security** | Authz matrices, abuse suites, canary secret, forbidden-API/lint gates | Postgres | `make test-int` (+ static gates in `make lint`) | PR |
-| **Fault / resilience** | `kill -9` worker, DB restart, lease expiry, clock skew, upload abort, disk limits (dev) | Compose stack, real worker | `make test-e2e` (subset on PR, full nightly) | Phase exit |
+| **Fault / resilience** | `kill -9` worker, lease expiry, and checkpoint recovery | Compose stack, real worker | `make demo-fault` in CI | PR |
 | **End-to-end** | Evidence, drift, and fault demos against PostgreSQL with a **real server and worker** | Full stack | `make demo` / `make test-e2e` | Phase exit |
 | **Fuzz / property** | URI validator, strict decoder, `DataReader`, policy with unknown enums | None | PR smoke (≈60 s), nightly long | PR / nightly |
 
@@ -26,11 +26,11 @@ Proportion: many fast unit tests, a solid integration layer, few e2e tests that 
 ### 2.1 Layout and selection
 - **Go:** tests beside code (`_test.go`, table-driven). Integration tests carry build tag `integration`; e2e/fault tests tag `e2e`. Shared helpers live in `internal/testkit/` (test-only package: DB harness, fake clock, log capture, principals, factories) — not a `utils` dumping ground.
 - **Python:** `worker-runtime/tests/` and `plugins/…/tests/` mirror the package. pytest markers: `unit` (default), `integration`, `e2e`, `slow`. Strategies also run the plugin conformance suite.
-- **Frontend (Phase 2+):** tests colocated with components. Unit/component runner and any browser e2e tool are **new dependencies → stop-and-ask** (propose Vitest for unit; browser e2e optional).
+- **Frontend:** tests colocated with components use Vitest; Playwright runs the browser flow in the separate `ui-e2e` CI job.
 - **Fixtures:** `tests/fixtures/` holds sample payloads shared by Go and Python; `tests/e2e/` holds scenarios. Test data is **synthetic and generated at test time** (SEC-DATA-12); no real data, no downloads.
 
 ### 2.2 Make targets (the only entry points)
-`make test` (unit + contract, all languages) · `make test-int` · `make test-e2e` · `make demo` · `make fuzz-smoke` · `make lint` (includes static gates, §6) · `make check` (everything CI runs). Never invoke ad-hoc commands in PR instructions.
+`make test` (unit + contract, all languages) · `make test-int` · `make test-e2e` · `make demo` · `make fuzz-smoke` · `make lint` (includes static gates, §6). `make check` runs supply-chain, format, lint, unit, integration, and build gates; CI also runs dependency audits, bundle scanning, fuzz smoke, demos, and the separate browser job.
 
 ### 2.3 Determinism rules
 - Inject clock, RNG, stores, HTTP clients. **No `sleep`**; advance the fake clock. Seeds come from one test seed (`LETHE_TEST_SEED`), printed on failure.
